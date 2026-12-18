@@ -61,7 +61,8 @@ ENTRY_ADDR = 0x2000
 DATA_ADDR = 0x3000
 PROGRAMS = ('hangman', 'guess', 'wumpus', 'quiz', 'banner', 'monitor',
             'edit', 'vi', 'calc', 'wordpro', 'basic', 'forth', 'advent', 'trek', 'robots', 'snake', 'blocks', 'hex', 'grep', 'sort', 'wc', 'term',
-            'cal', 'rpn', 'disasm', 'music')
+            'cal', 'rpn', 'disasm', 'music', 'galaxian', 'pacman',
+            'gridfire')
 
 _NAME_RE = re.compile(r"^[A-Z0-9$%'\-_@~`!(){}^#&]{1,8}"
                       r"(\.[A-Z0-9$%'\-_@~`!(){}^#&]{1,3})?$")

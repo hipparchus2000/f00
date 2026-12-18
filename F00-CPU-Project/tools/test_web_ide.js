@@ -290,16 +290,16 @@ HANDLER:
   // DIR now lists 26 files and scrolls: the top entries
   // (DOS.SYS, HANGMAN) have scrolled off, which is itself the
   // scroll regression check; later entries must be visible.
-  check(sim.screenText().includes('EDIT') &&
+  check(sim.screenText().includes('GALAXIAN') &&
         sim.screenText().includes('WORDPRO') &&
         sim.screenText().includes('README'),
-        'DIR scrolls and lists EDIT/WORDPRO/README');
+        'DIR scrolls and lists GALAXIAN/WORDPRO/README');
   // DIR size regression (Jeff, 18 Dec 2026): ceil(bytes/1024)K
   // like DOS; size>>10 showed programs under 1 KB as 0K.
-  check(/EDIT\s+F00\s+9K/.test(sim.screenText()) &&
+  check(/GALAXIAN\s+F00\s+8K/.test(sim.screenText()) &&
         /README\s+TXT\s+1K/.test(sim.screenText()) &&
         !/\s0K/.test(sim.screenText()),
-        'DIR sizes ceil to K (EDIT 8802->9K, README->1K)');
+        'DIR sizes ceil to K (GALAXIAN 7912->8K, README->1K)');
 
   sim.typeText('RUN HANGMAN\n');
   check(runUntil((t) => t.includes('GUESS:'), 'hangman start'),

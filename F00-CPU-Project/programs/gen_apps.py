@@ -1726,6 +1726,9 @@ register('SNAKE', 'snake game')
 register('MUSIC', 'AY 3-channel music demo')
 register('ROBOTS', 'robots game')
 register('TREK', 'Star Trek game')
+register('GALAXIAN', 'colour formation shooter')
+register('PACMAN', 'colour maze chase')
+register('GRIDFIRE', 'colour grid shooter')
 
 if __name__ == '__main__':
     main()

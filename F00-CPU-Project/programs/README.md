@@ -51,6 +51,11 @@ and keyboard services via the DOS SYSCALL API, see
 | `snake.f00` | Snake, arrows/WASD, AY blips |
 | `blocks.f00` | Falling blocks, line clears, AY blips |
 | `music.f00` | AY-3-8910-style 3-channel music demo (Ode to Joy, envelope + noise) |
+| `snake.f00` | Snake, arrows/WASD |
+| `blocks.f00` | Falling blocks, line clears |
+| `galaxian.f00` | Colour formation shooter: swooping attackers, lives/score/waves, arrows + SPACE |
+| `pacman.f00` | Colour maze chase (original maze): dots, four ghosts, corner pellets, arrows/WASD |
+| `gridfire.f00` | Llamasoft-inspired colour grid shooter (original): lane enemies, cycling grid, arrows + SPACE |
 | `hex.f00` | Hex editor/dump |
 | `grep.f00` / `sort.f00` / `wc.f00` | Text utilities |
 | `term.f00` | UART terminal with XMODEM send/receive |
@@ -218,3 +223,18 @@ LOADIMM R29,16 / JUMPABS R29`.
 - Verified on the golden model only. Nothing here has been run on
   the VHDL CPU or hardware yet; the monitor's unified-memory
   assumption in particular needs the SoC to back it.
+
+## Colour games and graphics modes
+
+GALAXIAN, PACMAN and GRIDFIRE use character-cell colour on the
+existing 80x25 VGA-attribute screen (`attr()` in the app VM,
+simulator `SCR_ATTR`, web IDE attribute rendering, Tang HDMI
+text char+attr cells) -- no VHDL change and no new MMIO.
+Sound effects are a silent `sfx()` hook with a TODO until the
+AY-3-8910-style synth is wired into simulator/IDE app calls.
+
+Next slice (documented, not built): a bitmap graphics mode
+(e.g. 320x240, framebuffer in PSRAM, palette, mode register in
+MMIO, simulator + IDE canvas + Tang video testbench) for true
+sprites.  Character-cell colour was chosen first so the games
+are playable in the IDE and on the Tang immediately.

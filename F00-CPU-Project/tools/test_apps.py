@@ -306,6 +306,31 @@ class TestGames(AppTest):
         self.type('q')
         self.run_to_prompt()
 
+    def test_galaxian_play_quit(self):
+        self.type('GALAXIAN\n')
+        self.run_until('GALAXIAN')
+        self.arrow('left')
+        self.type(' ')
+        self.run_until('score')
+        self.type('q')
+        self.run_to_prompt()
+
+    def test_pacman_play_quit(self):
+        self.type('PACMAN\n')
+        self.run_until('PACMAN')
+        self.arrow('up')
+        self.run_until('lives', chunks=600)
+        self.type('q')
+        self.run_to_prompt(chunks=600)
+
+    def test_gridfire_play_quit(self):
+        self.type('GRIDFIRE\n')
+        self.run_until('GRIDFIRE')
+        self.arrow('left')
+        self.type(' ')
+        self.run_until('score')
+        self.type('q')
+        self.run_to_prompt()
 
 
 class TestUtils(AppTest):

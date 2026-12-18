@@ -289,6 +289,13 @@ HANDLER:
   check(sim.screenText().includes('HANGMAN') &&
         sim.screenText().includes('DOS'),
         'DIR lists HANGMAN (and DOS.SYS)');
+  // DIR size regression (Jeff, 18 Dec 2026): ceil(bytes/1024)K
+  // like DOS; size>>10 showed programs under 1 KB as 0K.
+  check(/HANGMAN\s+F00\s+1K/.test(sim.screenText()) &&
+        /MONITOR\s+F00\s+2K/.test(sim.screenText()) &&
+        /DOS\s+SYS\s+16K/.test(sim.screenText()) &&
+        !sim.screenText().includes('0K'),
+        'DIR sizes ceil to K (682->1K, 1056->2K, 16384->16K)');
 
   sim.typeText('RUN HANGMAN\n');
   check(runUntil((t) => t.includes('GUESS:'), 'hangman start'),
@@ -298,6 +305,41 @@ HANDLER:
         'HANGMAN XAPLE wins (YOU WIN on screen)');
   check(runUntil(atPrompt, 'back to DOS', 200, 1),
         'returns to A> after HANGMAN');
+
+  // Scroll regression (Jeff, 18 Dec 2026): fill past 25 rows with
+  // repeated DIR; screen must scroll, latest prompt on last row,
+  // banner long gone, cursor on row 24.
+  for (let k = 0; k < 5; k++) {
+    sim.typeText('DIR\n');
+    check(runUntil(atPrompt, 'DIR scroll ' + k, 200, 1),
+          'DIR ' + k + ' returns to prompt while scrolling');
+  }
+  const lines = sim.screenLines();
+  check(lines.length === 25 && lines[24] === 'A>' &&
+        !sim.screenText().includes('F00 DOS 1.0') &&
+        sim.cursor === 24 * 80 + 3,
+        'screen scrolled: prompt on last row, banner scrolled off');
+  // Presentation regression: renderer must not emit a trailing
+  // newline after row 24 (26th blank line clipped the bottom row
+  // under the status bar), and CSS must pin exactly 25 rows.
+  // Game regression (Jeff, 18 Dec 2026: "in the game it wasn't
+  // working"): GUESS with 15 wrong answers fills past 25 rows;
+  // program output (R0 patched UART->CONSOLE by the DOS loader)
+  // must scroll like DOS output, prompt visible on last row.
+  sim.typeText('GUESS\n');
+  check(runUntil((t) => t.includes('GUESS:'), 'guess start', 200, 1),
+        'GUESS starts and prompts');
+  for (let k = 0; k < 15; k++) {
+    sim.typeText('50\n');
+    runUntil((t) => t.trimEnd().endsWith('GUESS:'), 'guess turn', 200, 1);
+  }
+  const glines = sim.screenLines();
+  check(glines[24] === 'GUESS:' && glines[23] === 'HIGH' &&
+        !sim.screenText().includes('GUESS THE NUMBER'),
+        'game output scrolled: prompt on last row, banner gone');
+  check(html.includes('if (r < SCREEN_H - 1)') &&
+        html.includes('height: calc(25 * 1.2em)'),
+        'renderer/CSS: exactly 25 rows, no trailing newline');
 }
 
 console.log(fails === 0 ? 'WEB IDE TESTS: ALL PASS'

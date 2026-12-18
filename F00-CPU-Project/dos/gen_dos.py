@@ -2131,7 +2131,7 @@ def build_dos():
     a.ret()
 
     a.raw()
-    a.comment("DIR_LIST: list CUR drive root directory, name + size KB.")
+    a.comment("DIR_LIST: list CUR drive root directory, name + size KB ceil.")
     a.label("DIR_LIST")
     a.push("R30")
     a.ldvar_off("R10", "CUR", DP_ROOT_LO)
@@ -2201,15 +2201,22 @@ def build_dos():
     a.call("PUTC")
     a.li("R1", 32)
     a.call("PUTC")
-    # Size in KB: (size >> 10) as decimal, then 'K'.
-    a.ldvar("R10", "DIR_OFF")
-    a.addi("R10", 28)
-    a.call("BUF_WORD16")
-    a.stvar("R1", "DEC_LO")
+    # Size in KB, ceil(bytes/1024) like DOS (Jeff, 18 Dec 2026:
+    # size>>10 showed every program under 1 KB as 0K; any partial
+    # KB counts as 1K, empty file 0K).  Add 1023 then shift >>10.
     a.ldvar("R10", "DIR_OFF")
     a.addi("R10", 30)
     a.call("BUF_WORD16")
-    a.stvar("R1", "DEC_HI")
+    a.mov("R1", "R20")           # R20 = size hi
+    a.ldvar("R10", "DIR_OFF")
+    a.addi("R10", 28)
+    a.call("BUF_WORD16")
+    a.addi("R1", 1023)           # C = carry into hi
+    a.stvar("R1", "DEC_LO")
+    a.jnc_far("DL_NO_CARRY")
+    a.inc("R20")
+    a.label("DL_NO_CARRY")
+    a.stvar("R20", "DEC_HI")
     a.li("R20", 10)
     a.label("DL_SHIFT")
     a.ldvar("R10", "DEC_HI")
@@ -3674,7 +3681,7 @@ Case-insensitive, 8.3 names, root directory only:
 | Command | Meaning |
 |---|---|
 | `HELP` | list commands |
-| `DIR [A:\\|R:]` | list root directory, name and size in KB (floor; under 1 KB shows 0K) |
+| `DIR [A:\\|R:]` | list root directory, name and size in KB rounded up (partial KB = 1K) |
 | `RUN name` or bare `name` | run a program; `.F00` default extension, `R:` prefix for the RAM disk |
 | `TYPE name` | stream a file to the console |
 | `DEL name` | delete a file, freeing its cluster chain in both FATs |

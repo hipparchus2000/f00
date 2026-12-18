@@ -23,7 +23,7 @@ only to those MMIO registers, never to simulator internals.
 
 | Piece | Where | Size |
 |---|---|---|
-| DOS code | `0x0000`–`0x17FF` | 5642 words (limit 0x1800) |
+| DOS code | `0x0000`–`0x17FF` | 5651 words (limit 0x1800) |
 | DOS data/strings/vars/buffers/stack | `0x1800`–`0x1FFF` | 1686 words (limit 0x800) |
 | Program code / data | `0x2000` / `0x3000` | per .F00 header |
 | Boot ROM (simulator, `boot.f00`) | `0x6000` | 1143 words |
@@ -102,7 +102,7 @@ Case-insensitive, 8.3 names, root directory only:
 | Command | Meaning |
 |---|---|
 | `HELP` | list commands |
-| `DIR [A:\|R:]` | list root directory, name and size in KB (floor; under 1 KB shows 0K) |
+| `DIR [A:\|R:]` | list root directory, name and size in KB rounded up (partial KB = 1K) |
 | `RUN name` or bare `name` | run a program; `.F00` default extension, `R:` prefix for the RAM disk |
 | `TYPE name` | stream a file to the console |
 | `DEL name` | delete a file, freeing its cluster chain in both FATs |

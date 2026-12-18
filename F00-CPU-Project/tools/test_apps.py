@@ -215,5 +215,37 @@ class TestWordPro(AppTest):
         self.assertNotIn(b'\x01', prn)
 
 
+
+class TestBasic(AppTest):
+    def test_program_run_save(self):
+        self.type('BASIC\n')
+        self.run_until('READY')
+        self.type('10 FOR I=1 TO 3\n')
+        self.type('20 PRINT I*I\n')
+        self.type('30 NEXT I\n')
+        self.type('RUN\n')
+        self.run_until('9')
+        self.type('SAVE "SQ.BAS"\n')
+        self.run_until('SAVED')
+        self.type('BYE\n')
+        self.run_to_prompt()
+        self.assertIn(b'10 FOR I=1 TO 3', self.extract('SQ.BAS'))
+
+
+
+class TestForth(AppTest):
+    def test_arithmetic_definition_loop(self):
+        self.type('FORTH\n')
+        self.run_until('F00 FORTH')
+        self.type(': SQ DUP * ;\n')
+        self.run_until('ok')
+        self.type('7 SQ .\n')
+        self.run_until('49')
+        self.type('5 0 DO I . LOOP\n')
+        self.run_until('4')
+        self.type('BYE\n')
+        self.run_to_prompt()
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

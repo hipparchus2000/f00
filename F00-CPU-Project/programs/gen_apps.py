@@ -1710,6 +1710,8 @@ register('TESTVM', 'VM exerciser')
 register('VI', 'vi-like modal editor')
 register('CALC', 'SuperCalc-style spreadsheet')
 register('WORDPRO', 'WordPro-lite word processor')
+register('BASIC', 'BASIC interpreter')
+register('FORTH', 'Forth system')
 
 if __name__ == '__main__':
     main()

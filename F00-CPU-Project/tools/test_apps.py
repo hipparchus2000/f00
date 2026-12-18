@@ -333,6 +333,50 @@ class TestGames(AppTest):
         self.run_to_prompt()
 
 
+    def run_gfx_until(self, chunks=600):
+        for _ in range(chunks):
+            if self.sys.gfx_enabled and any(self.sys.gfx_fb):
+                return
+            self.sys.run(max_steps=20000)
+        self.fail('bitmap mode never drew')
+
+    def test_kip_bitmap_play_quit(self):
+        ay_before = len(self.sys.ay_log)
+        self.type('KIP\n')
+        self.run_gfx_until()
+        self.type(' ')            # leave title
+        self.arrow('right')
+        for _ in range(30):
+            self.sys.run(max_steps=20000)
+        self.type(' ')            # jump
+        for _ in range(30):
+            self.sys.run(max_steps=20000)
+        self.assertTrue(self.sys.gfx_enabled)
+        self.assertTrue(any(self.sys.gfx_fb))
+        self.type('q')
+        self.run_to_prompt(chunks=600)
+        self.assertFalse(self.sys.gfx_enabled)
+        self.assertGreater(len(self.sys.ay_log), ay_before)
+
+    def test_june_bitmap_play_quit(self):
+        ay_before = len(self.sys.ay_log)
+        self.type('JUNE\n')
+        self.run_gfx_until()
+        self.type(' ')            # leave title
+        self.arrow('right')
+        for _ in range(30):
+            self.sys.run(max_steps=20000)
+        self.type(' ')            # throw knife
+        for _ in range(30):
+            self.sys.run(max_steps=20000)
+        self.assertTrue(self.sys.gfx_enabled)
+        self.assertTrue(any(self.sys.gfx_fb))
+        self.type('q')
+        self.run_to_prompt(chunks=600)
+        self.assertFalse(self.sys.gfx_enabled)
+        self.assertGreater(len(self.sys.ay_log), ay_before)
+
+
 class TestUtils(AppTest):
     def test_grep_sort_wc(self):
         self.add_file('WORDS.TXT', b'banana\napple\nbanana split\n')

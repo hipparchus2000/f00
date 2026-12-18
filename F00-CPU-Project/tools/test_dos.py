@@ -59,11 +59,11 @@ class DosEndToEnd(unittest.TestCase):
         # The full library listing is longer than the 25-row
         # screen, so the earliest entries scroll off; assert the
         # visible tail, including the new application library.
-        for name in ('QUIZ', 'BANNER', 'MONITOR', 'EDIT', 'VI',
-                     'CALC', 'WORDPRO', 'BASIC', 'FORTH', 'ADVENT',
+        for name in ('CALC', 'WORDPRO', 'BASIC', 'FORTH', 'ADVENT',
                      'TREK', 'ROBOTS', 'SNAKE', 'BLOCKS', 'HEX',
                      'GREP', 'SORT', 'WC', 'TERM', 'CAL', 'RPN',
-                     'DISASM', 'MUSIC', 'README'):
+                     'DISASM', 'MUSIC', 'GALAXIAN', 'PACMAN',
+                     'GRIDFIRE', 'KIP', 'JUNE', 'README'):
             self.assertIn(name, self.screen())
 
         self.cmd('TYPE README.TXT\n')

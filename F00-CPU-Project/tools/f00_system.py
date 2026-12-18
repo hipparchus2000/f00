@@ -30,6 +30,29 @@ Physical MMIO map (supervisor mode, or an MMU mapping of page 0x7F):
     0x7FFD KB_STATUS  R bit0 ready, bit1 overflow, [15:8] count
     0x7FFE SCR_ATTR   R/W, default 0x07
     0x7FFF UART       W transmit byte, R received byte (0 none)
+    0x7FD0 GFX_CTRL   W bit0 enable bitmap (0 = text),
+                      bit1 clear framebuffer, bit2 reset scroll;
+                      R bit0 enable, bit1 clear-busy (0 in sim:
+                      clear completes instantly)
+    0x7FD1 GFX_ADDR   framebuffer word address 0-8959,
+                      auto-increments (wrap) on GFX_DATA access
+    0x7FD2 GFX_DATA   packed pixels R/W, 4 pixels/word,
+                      nibble 0 (bits 3:0) leftmost, auto-inc addr
+    0x7FD3 GFX_PAL_IDX palette index 0-15
+    0x7FD4 GFX_PAL_DATA RGB444 (11:8 R, 7:4 G, 3:0 B);
+                      write auto-increments index (read does not)
+    0x7FD5 GFX_SCROLL_X 0-223 (write taken mod 224, display wraps)
+    0x7FD6 GFX_SCROLL_Y 0-159 (write taken mod 160, display wraps)
+    0x7FD7 GFX_FRAME  R frame counter, W clears it
+                  Bitmap is 224x160, 4bpp, 16-colour RGB444
+                  palette (default VGA colours), framebuffer
+                  8960 words, hardware scroll wrap.  The frame
+                  counter is derived from executed steps, not
+                  wall time: it advances every
+                  GFX_STEPS_PER_FRAME steps, i.e. 60 Hz at an
+                  assumed 3,000,000 instructions/second, so a
+                  gfx_vsync poll (wait for the counter to
+                  change) always terminates deterministically.
     0x7FE0-0x7FEF AY-3-8910-style sound registers R0-R15
                   (tone/noise/mixer/amplitude/envelope; AY
                   clock 1.6875 MHz, tone Hz = 105468.75/period.
@@ -39,7 +62,10 @@ Physical MMIO map (supervisor mode, or an MMU mapping of page 0x7F):
                       bytearray, bank from 0x7FF8
 
 Honest simulator simplifications (software must not rely on more
-than the contract): SD operations and UART TX complete instantly,
+than the contract): bitmap framebuffer clear completes instantly
+(so GFX_CTRL clear-busy never reads set) and the frame counter
+follows executed steps at the assumed instruction rate above,
+not a real 60 Hz clock; SD operations and UART TX complete instantly,
 so SD busy is never observed set and the UART TX FIFO always reads
 empty with 0 queued; the SD is always CCS=1 (block addressing).
 Instruction fetch comes from unified RAM only -- code cannot be
@@ -62,6 +88,25 @@ LBA_LO, LBA_HI, DATA_PTR, DATA_BYTE = 0x7FF1, 0x7FF2, 0x7FF3, 0x7FF4
 SD_ERROR, UART_STATUS, ID_REG, BANK = 0x7FF5, 0x7FF6, 0x7FF7, 0x7FF8
 CONSOLE, SCR_CURSOR, SCR_CTRL = 0x7FF9, 0x7FFA, 0x7FFB
 KB_DATA, KB_STATUS, SCR_ATTR, UART = 0x7FFC, 0x7FFD, 0x7FFE, 0x7FFF
+GFX_CTRL, GFX_ADDR, GFX_DATA = 0x7FD0, 0x7FD1, 0x7FD2
+GFX_PAL_IDX, GFX_PAL_DATA = 0x7FD3, 0x7FD4
+GFX_SCROLL_X, GFX_SCROLL_Y, GFX_FRAME = 0x7FD5, 0x7FD6, 0x7FD7
+GFX_BASE, GFX_END = GFX_CTRL, GFX_FRAME
+GFX_W, GFX_H = 224, 160
+GFX_WORDS_PER_ROW = GFX_W // 4                    # 56
+GFX_FB_WORDS = GFX_WORDS_PER_ROW * GFX_H          # 8960
+# Default palette: the VGA 16 colours as RGB444 (each VGA 8-bit
+# channel >> 4; expanding a nibble back with *17 reproduces the
+# VGA values exactly: 0xA -> 170, 0x5 -> 85).
+GFX_DEFAULT_PALETTE = (
+    0x000, 0x00A, 0x0A0, 0x0AA, 0xA00, 0xA0A, 0xA50, 0xAAA,
+    0x555, 0x55F, 0x5F5, 0x5FF, 0xF55, 0xF5F, 0xFF5, 0xFFF)
+# Frame counter pacing: 60 Hz at an assumed instruction rate.
+# Deterministic in executed steps (not wall time) so tests and
+# vsync polling behave identically on any host speed.
+GFX_CPU_HZ = 3_000_000
+GFX_FRAME_HZ = 60
+GFX_STEPS_PER_FRAME = GFX_CPU_HZ // GFX_FRAME_HZ   # 50000
 AY_BASE, AY_END = 0x7FE0, 0x7FEF
 AY_CLOCK = 1687500                    # 27 MHz / 16
 AY_TONE_HZ = AY_CLOCK / 16            # tone Hz = this / period
@@ -259,6 +304,18 @@ class F00System(F00):
         self._ay_env_hold = True
         self._ay_env_acc = 0.0
         self._ay_dc = [0.0, 0.0]
+        # Bitmap graphics: 224x160 4bpp, palette16 RGB444,
+        # framebuffer 8960 words (4 px/word, nibble0 leftmost).
+        self.gfx_enabled = False
+        self.gfx_fb = [0] * GFX_FB_WORDS
+        self.gfx_palette = list(GFX_DEFAULT_PALETTE)
+        self.gfx_addr = 0
+        self.gfx_pal_idx = 0
+        self.gfx_scroll_x = 0
+        self.gfx_scroll_y = 0
+        # Frame counter epoch: gfx_frame (property below) is
+        # (steps - epoch) // GFX_STEPS_PER_FRAME, 16-bit wrapped.
+        self._gfx_frame_epoch = self.steps
 
     # -- lifecycle --------------------------------------------------
     def close(self):
@@ -405,6 +462,96 @@ class F00System(F00):
     def cell(self, row, col):
         """(char, attr) at row, col."""
         return tuple(self.cells[row * SCREEN_W + col])
+
+    # -- bitmap graphics --------------------------------------------
+    @property
+    def gfx_frame(self):
+        """Frame counter (16-bit): advances every
+        GFX_STEPS_PER_FRAME executed steps (60 Hz at the assumed
+        GFX_CPU_HZ instruction rate), whether or not bitmap mode
+        is enabled, as a hardware scanout counter would."""
+        return ((self.steps - self._gfx_frame_epoch)
+                // GFX_STEPS_PER_FRAME) & 0xFFFF
+
+    @gfx_frame.setter
+    def gfx_frame(self, value):
+        self._gfx_frame_epoch = (self.steps
+                                 - (value & 0xFFFF)
+                                 * GFX_STEPS_PER_FRAME)
+
+    def gfx_pixel(self, x, y):
+        """Palette index displayed at (x, y), scroll applied with
+        wrap.  x in 0..223, y in 0..159 (display coordinates)."""
+        if not (0 <= x < GFX_W and 0 <= y < GFX_H):
+            raise ValueError(f'gfx pixel ({x}, {y}) outside '
+                             f'{GFX_W}x{GFX_H}')
+        sx = (x + self.gfx_scroll_x) % GFX_W
+        sy = (y + self.gfx_scroll_y) % GFX_H
+        word = self.gfx_fb[sy * GFX_WORDS_PER_ROW + sx // 4]
+        return (word >> (4 * (sx % 4))) & 0xF
+
+    def gfx_rgb(self, x, y):
+        """(r, g, b) 8-bit channels displayed at (x, y): palette
+        RGB444 expanded by nibble * 17 (0xA -> 170, 0xF -> 255)."""
+        rgb444 = self.gfx_palette[self.gfx_pixel(x, y)]
+        return tuple(((rgb444 >> shift) & 0xF) * 17
+                     for shift in (8, 4, 0))
+
+    def gfx_dump_ppm(self, path):
+        """Write the displayed bitmap (scroll applied) as a binary
+        P6 PPM, 224x160.  Evidence/debug helper; returns path."""
+        body = bytearray()
+        for y in range(GFX_H):
+            for x in range(GFX_W):
+                body += bytes(self.gfx_rgb(x, y))
+        with open(path, 'wb') as f:
+            f.write(f'P6\n{GFX_W} {GFX_H}\n255\n'.encode('ascii'))
+            f.write(body)
+        return path
+
+    def _gfx_read(self, addr):
+        if addr == GFX_CTRL:
+            # bit0 enable; bit1 clear-busy: clear is instant here.
+            return 1 if self.gfx_enabled else 0
+        if addr == GFX_ADDR:
+            return self.gfx_addr
+        if addr == GFX_DATA:
+            value = self.gfx_fb[self.gfx_addr]
+            self.gfx_addr = (self.gfx_addr + 1) % GFX_FB_WORDS
+            return value
+        if addr == GFX_PAL_IDX:
+            return self.gfx_pal_idx
+        if addr == GFX_PAL_DATA:
+            return self.gfx_palette[self.gfx_pal_idx]
+        if addr == GFX_SCROLL_X:
+            return self.gfx_scroll_x
+        if addr == GFX_SCROLL_Y:
+            return self.gfx_scroll_y
+        return self.gfx_frame                    # GFX_FRAME
+
+    def _gfx_write(self, addr, value):
+        if addr == GFX_CTRL:
+            self.gfx_enabled = bool(value & 1)
+            if value & 2:                        # clear framebuffer
+                self.gfx_fb = [0] * GFX_FB_WORDS
+            if value & 4:                        # reset scroll
+                self.gfx_scroll_x = self.gfx_scroll_y = 0
+        elif addr == GFX_ADDR:
+            self.gfx_addr = value % GFX_FB_WORDS
+        elif addr == GFX_DATA:
+            self.gfx_fb[self.gfx_addr] = value & 0xFFFF
+            self.gfx_addr = (self.gfx_addr + 1) % GFX_FB_WORDS
+        elif addr == GFX_PAL_IDX:
+            self.gfx_pal_idx = value & 0xF
+        elif addr == GFX_PAL_DATA:
+            self.gfx_palette[self.gfx_pal_idx] = value & 0xFFF
+            self.gfx_pal_idx = (self.gfx_pal_idx + 1) & 0xF
+        elif addr == GFX_SCROLL_X:
+            self.gfx_scroll_x = value % GFX_W
+        elif addr == GFX_SCROLL_Y:
+            self.gfx_scroll_y = value % GFX_H
+        elif addr == GFX_FRAME:
+            self.gfx_frame = 0                   # W clears
 
     # -- keyboard ---------------------------------------------------
     def inject_scancodes(self, codes):
@@ -634,6 +781,8 @@ class F00System(F00):
             return self.psram[off] | (self.psram[off + 1] << 8)
         if AY_BASE <= addr <= AY_END:
             return self.ay_read(addr - AY_BASE)
+        if GFX_BASE <= addr <= GFX_END:
+            return self._gfx_read(addr)
         if addr < 0x7FF0 or addr > UART:
             return self.ram[addr]                # expansion RAM
         if addr == SD_STATUS:
@@ -686,6 +835,9 @@ class F00System(F00):
             return
         if AY_BASE <= addr <= AY_END:
             self.ay_write(addr - AY_BASE, value & 0xFF)
+            return
+        if GFX_BASE <= addr <= GFX_END:
+            self._gfx_write(addr, value)
             return
         if addr < 0x7FF0 or addr > UART:
             self.ram[addr] = value

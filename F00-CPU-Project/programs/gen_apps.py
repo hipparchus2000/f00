@@ -19,6 +19,13 @@ signed comparisons, subscript byte/word access, string literals
 (packed, NUL-terminated), ord()/chr(), and the builtins in
 BUILTINS below.  Values are 16-bit; division/modulo are signed
 truncating.  Regenerate with:  python3 programs/gen_apps.py
+
+Bitmap graphics builtins (gfx_*) drive the 224x160 4bpp
+palette-16 framebuffer at MMIO 0x7FD0-0x7FD7; see the handler
+comments below and programs/README.md.  Their opcodes are
+appended after the original set and their native handlers are
+only emitted into apps that call them, so non-graphics apps
+are unchanged.
 """
 import ast
 import os
@@ -37,6 +44,12 @@ OPS = [
     'FREAD', 'FWRITE', 'FDEL', 'GETARGS', 'READLINE', 'RAND',
     'DELAY', 'UART_PUTC', 'UART_GETC_NB', 'MEMSETB', 'MEMCPYB',
     'STRLENB', 'PUTREP', 'TICK', 'PUSHADDR',
+]
+BASE_OPS = len(OPS)      # opcodes below are appended, never moved
+OPS += [
+    'GFX_MODE', 'GFX_CLEAR', 'GFX_PIXEL', 'GFX_RECT', 'GFX_BLIT',
+    'GFX_MASK', 'GFX_SCROLL', 'GFX_PALETTE', 'GFX_FRAME',
+    'GFX_VSYNC',
 ]
 OP = {name: i for i, name in enumerate(OPS)}
 
@@ -62,6 +75,22 @@ BUILTINS = {
     'strlenb': ('STRLENB', 1, True),
     'putrep': ('PUTREP', 2, False), 'tick': ('TICK', 0, True),
     'peek': ('PEEK', 1, True), 'exit': ('EXIT', 0, False),
+    # Bitmap graphics (224x160, 4bpp, palette 16; MMIO 0x7FD0).
+    # gfx_blit src: packed nibbles, 2px/byte, low nibble = left
+    # pixel, row stride (w+1)//2 bytes; trans is a colour index
+    # to skip, or 16 (or more) for opaque.  gfx_mask src: 1bpp,
+    # MSB first, row stride (w+7)//8 bytes.  Both clip, including
+    # negative x/y.  gfx_palette rgb is RGB444 (0xRGB).
+    'gfx_mode': ('GFX_MODE', 1, False),
+    'gfx_clear': ('GFX_CLEAR', 1, False),
+    'gfx_pixel': ('GFX_PIXEL', 3, False),
+    'gfx_rect': ('GFX_RECT', 5, False),
+    'gfx_blit': ('GFX_BLIT', 6, False),
+    'gfx_mask': ('GFX_MASK', 6, False),
+    'gfx_scroll': ('GFX_SCROLL', 2, False),
+    'gfx_palette': ('GFX_PALETTE', 2, False),
+    'gfx_frame': ('GFX_FRAME', 0, True),
+    'gfx_vsync': ('GFX_VSYNC', 0, False),
 }
 
 KEYS = {'KEY_UP': 256, 'KEY_DOWN': 257, 'KEY_RIGHT': 258,
@@ -88,6 +117,7 @@ class App:
         self.fixups = []           # (pos, label)
         self.labels = {}
         self.label_seq = 0
+        self.uses_gfx = False   # set by compile_app from the AST
 
     # -- data layout (word offsets in data segment) ----------------
     def layout(self):
@@ -106,7 +136,8 @@ class App:
         self.bc_off = off
         off += (len(self.code) + 1) // 2
         self.jmptab_off = off
-        off += len(OPS)
+        # Non-graphics apps keep the original jump-table size.
+        off += len(OPS) if self.uses_gfx else BASE_OPS
         self.vars_off = off
         off += 16
         self.buffers_off = off
@@ -488,6 +519,10 @@ class FnCompiler:
 
 def compile_app(app):
     tree = ast.parse(app.source)
+    app.uses_gfx = any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        and n.func.id.startswith('gfx_')
+        for n in ast.walk(tree))
     for node in tree.body:
         if isinstance(node, ast.FunctionDef):
             app.functions[node.name] = node
@@ -734,6 +769,531 @@ class Asm:
         self.shr('R20', 1)
         self.emit('ADD R19,R20')         # R20 = base + off/2
         self.emit('LOAD R20,R17')        # refresh bytecode cache
+
+
+# ------------------------------------------------------------------
+# Bitmap graphics handlers (only emitted for apps calling gfx_*).
+# Framebuffer 224x160, 4bpp, palette 16, MMIO:
+#   0x7FD0 CTRL   bit0 enable, bit1 clear, bit2 scroll reset
+#   0x7FD1 ADDR   framebuffer word address, auto-increments
+#                 (56 words/row, 8960 words; word = row*56 + x/4)
+#   0x7FD2 DATA   4 pixels/word, nibble 0 = leftmost; a read
+#                 returns the word at ADDR (needed for the
+#                 read-modify-write a single pixel or a
+#                 transparent blit requires).  Handlers re-set
+#                 ADDR before every read and write, so whether
+#                 reads auto-increment does not matter.
+#   0x7FD3 PAL_IDX, 0x7FD4 PAL_DATA (RGB444)
+#   0x7FD5 SCROLL_X, 0x7FD6 SCROLL_Y (hardware wrap)
+#   0x7FD7 FRAME  frame counter
+# VMVARS+14 remembers the enable bit so gfx_clear can pulse the
+# clear bit without changing the mode.  Handler state lives in
+# R1-R9/R16; R26/R27 are scratch (andi/tst/dec use R26).
+
+GFX_CTRL = 0x7FD0
+GFX_ADDR = 0x7FD1
+GFX_DATA = 0x7FD2
+GFX_W = 224
+GFX_H = 160
+GFX_WORDS = 56 * 160
+
+
+def _gfx_sign_jump(a, reg, label):
+    """Jump to label if reg is negative (sign bit set)."""
+    a.mov(reg, 'R27')
+    a.andi('R27', 0x8000)
+    a.tst('R27')
+    a.jnz(label)
+
+
+def _gfx_clip_pixel(a, skip):
+    """Skip if R10/R11 (x/y) is outside 224x160.  Preserves
+    R10/R11/R12; clobbers R26/R27."""
+    _gfx_sign_jump(a, 'R10', skip)
+    a.cmpi('R10', GFX_W)
+    a.jnc(skip)                          # x >= 224
+    _gfx_sign_jump(a, 'R11', skip)
+    a.cmpi('R11', GFX_H)
+    a.jnc(skip)                          # y >= 160
+
+
+def _gfx_colword(a, col='R5', out='R6'):
+    """out = col replicated into all four nibbles (col & 15)."""
+    a.andi(col, 15)
+    a.mov(col, out)
+    a.shl(out, 4)
+    a.emit(f'OR {col},{out}')
+    a.mov(out, 'R12')
+    a.shl('R12', 8)
+    a.emit(f'OR R12,{out}')
+
+
+def _gfx_mask_bits(a, n_reg, shift_reg=None):
+    """R15 = ((1 << (4*n)) - 1) << shift, n in n_reg (1..4),
+    shift in shift_reg or 0.  Clobbers R12/R16 and shift_reg;
+    preserves n_reg."""
+    a.li('R15', 1)
+    a.mov(n_reg, 'R12')
+    a.shl('R12', 2)                      # 4n
+    loop, done = a.uniq('GMSK'), a.uniq('GMSKD')
+    a.label(loop)
+    a.tst('R12')
+    a.jz(done)
+    a.shl('R15', 1)
+    a.dec('R12')
+    a.jmp(loop)
+    a.label(done)
+    a.dec('R15')
+    if shift_reg:
+        loop, done = a.uniq('GMSH'), a.uniq('GMSHD')
+        a.label(loop)
+        a.tst(shift_reg)
+        a.jz(done)
+        a.shl('R15', 1)
+        a.dec(shift_reg)
+        a.jmp(loop)
+        a.label(done)
+
+
+def gfx_handlers(a):
+    a.comment('Bitmap graphics handlers (gfx_* builtins).')
+
+    a.label('H_GFX_MODE')
+    a.popv()
+    a.tst('R12')
+    a.jz('GFX_MODE_OFF')
+    a.li('R12', 1)
+    a.li('R26', 'VMVARS+14')
+    a.emit('STORE R12,R26')
+    a.li('R26', GFX_CTRL)
+    a.li('R27', 5)                       # enable + scroll reset
+    a.emit('STORE R27,R26')
+    a.dispatch()
+    a.label('GFX_MODE_OFF')
+    a.li('R12', 0)
+    a.li('R26', 'VMVARS+14')
+    a.emit('STORE R12,R26')
+    a.li('R26', GFX_CTRL)
+    a.emit('STORE R12,R26')
+    a.dispatch()
+
+    a.label('H_GFX_CLEAR')
+    a.popv('R5')                         # colour
+    a.andi('R5', 15)
+    a.tst('R5')
+    a.jnz('GFX_CLEAR_FILL')
+    # Colour 0: pulse the hardware clear bit, keep enable.
+    a.li('R26', 'VMVARS+14')
+    a.emit('LOAD R26,R12')
+    a.li('R26', 2)
+    a.emit('OR R26,R12')
+    a.li('R26', GFX_CTRL)
+    a.emit('STORE R12,R26')
+    a.dispatch()
+    a.label('GFX_CLEAR_FILL')
+    _gfx_colword(a)
+    a.li('R26', GFX_ADDR)
+    a.li('R27', 0)
+    a.emit('STORE R27,R26')
+    a.li('R7', GFX_DATA)
+    a.li('R1', GFX_WORDS // 8)
+    a.label('GFX_CLEAR_LOOP')
+    for _ in range(8):                   # unrolled: DATA auto-inc
+        a.emit('STORE R6,R7')
+    a.dec('R1')
+    a.tst('R1')
+    a.jnz('GFX_CLEAR_LOOP')
+    a.dispatch()
+
+    a.label('H_GFX_PIXEL')
+    a.popv()                             # colour -> R12
+    a.popv('R11')                        # y
+    a.popv('R10')                        # x
+    _gfx_clip_pixel(a, 'GFX_PIXEL_DONE')
+    a.call('GFX_PLOT')
+    a.label('GFX_PIXEL_DONE')
+    a.dispatch()
+
+    a.label('H_GFX_SCROLL')
+    a.popv('R13')                        # y
+    a.popv('R12')                        # x
+    a.li('R26', 0x7FD5)
+    a.emit('STORE R12,R26')
+    a.li('R26', 0x7FD6)
+    a.emit('STORE R13,R26')
+    a.dispatch()
+
+    a.label('H_GFX_PALETTE')
+    a.popv('R13')                        # RGB444
+    a.popv('R12')                        # index
+    a.andi('R12', 15)
+    a.andi('R13', 0xFFF)
+    a.li('R26', 0x7FD3)
+    a.emit('STORE R12,R26')
+    a.li('R26', 0x7FD4)
+    a.emit('STORE R13,R26')
+    a.dispatch()
+
+    a.label('H_GFX_FRAME')
+    a.li('R26', 0x7FD7)
+    a.emit('LOAD R26,R12')
+    a.pushv()
+    a.dispatch()
+
+    a.label('H_GFX_VSYNC')
+    # Wait for FRAME to change, but give up after 65536 polls
+    # so a simulator (or hardware) whose counter is not
+    # advancing cannot hang the app.
+    a.li('R7', 0x7FD7)
+    a.emit('LOAD R7,R1')
+    a.li('R2', 0)
+    a.label('GFX_VSYNC_LOOP')
+    a.emit('LOAD R7,R12')
+    a.cmpr('R12', 'R1')
+    a.jnz('GFX_VSYNC_DONE')
+    a.dec('R2')
+    a.tst('R2')
+    a.jnz('GFX_VSYNC_LOOP')
+    a.label('GFX_VSYNC_DONE')
+    a.dispatch()
+
+    # gfx_rect(x, y, w, h, col): clipped; each row is a partial
+    # head word (read-modify-write), a run of whole words via
+    # ADDR auto-increment, and a partial tail word.
+    # R1 x, R2 y, R3 w, R4 rows, R5 col, R6 colword,
+    # R7 word addr, R8 pixels left in row, R9 current x.
+    a.label('H_GFX_RECT')
+    a.popv('R5')
+    a.popv('R4')
+    a.popv('R3')
+    a.popv('R2')
+    a.popv('R1')
+    for reg in ('R3', 'R4'):
+        a.tst(reg)
+        a.jz('GFX_RECT_DONE')
+        _gfx_sign_jump(a, reg, 'GFX_RECT_DONE')
+    _gfx_sign_jump(a, 'R1', 'GFX_RECT_XNEG')
+    a.jmp('GFX_RECT_XOK')
+    a.label('GFX_RECT_XNEG')
+    a.emit('ADD R1,R3')                  # w += x (x negative)
+    a.li('R1', 0)
+    a.label('GFX_RECT_XOK')
+    _gfx_sign_jump(a, 'R2', 'GFX_RECT_YNEG')
+    a.jmp('GFX_RECT_YOK')
+    a.label('GFX_RECT_YNEG')
+    a.emit('ADD R2,R4')                  # h += y
+    a.li('R2', 0)
+    a.label('GFX_RECT_YOK')
+    a.cmpi('R1', GFX_W)
+    a.jnc('GFX_RECT_DONE')
+    a.cmpi('R2', GFX_H)
+    a.jnc('GFX_RECT_DONE')
+    for reg, pos, limit in (('R3', 'R1', GFX_W), ('R4', 'R2', GFX_H)):
+        a.li('R12', limit)
+        a.mov(pos, 'R26')
+        a.emit('SUB R12,R26')            # R26 = limit - pos
+        a.mov('R26', 'R12')
+        a.cmpr(reg, 'R12')
+        a.jc(f'GFX_RECT_{reg}_OK')       # size < available
+        a.mov('R12', reg)
+        a.label(f'GFX_RECT_{reg}_OK')
+        a.tst(reg)
+        a.jz('GFX_RECT_DONE')
+        _gfx_sign_jump(a, reg, 'GFX_RECT_DONE')
+    _gfx_colword(a)
+    # Fast path: word-aligned x and w (tile fills, HUD bar):
+    # per row just set ADDR and store the whole words.
+    a.mov('R1', 'R12')
+    a.andi('R12', 3)
+    a.tst('R12')
+    a.jnz('GFX_RECT_ROW')
+    a.mov('R3', 'R12')
+    a.andi('R12', 3)
+    a.tst('R12')
+    a.jnz('GFX_RECT_ROW')
+    a.mov('R2', 'R12')
+    a.shl('R12', 6)
+    a.mov('R2', 'R13')
+    a.shl('R13', 3)
+    a.emit('SUB R12,R13')                # R13 = y*56
+    a.mov('R1', 'R12')
+    a.shr('R12', 2)
+    a.emit('ADD R12,R13')
+    a.mov('R13', 'R7')                   # word address
+    a.mov('R3', 'R8')
+    a.shr('R8', 2)                       # words per row
+    a.li('R14', GFX_DATA)
+    a.label('GFX_RECT_FAST_ROW')
+    a.li('R26', GFX_ADDR)
+    a.emit('STORE R7,R26')
+    a.mov('R8', 'R13')
+    a.label('GFX_RECT_FAST_WORDS')
+    a.emit('STORE R6,R14')
+    a.dec('R13')
+    a.tst('R13')
+    a.jnz('GFX_RECT_FAST_WORDS')
+    a.li('R26', 56)
+    a.emit('ADD R26,R7')
+    a.dec('R4')
+    a.tst('R4')
+    a.jnz('GFX_RECT_FAST_ROW')
+    a.dispatch()
+    a.label('GFX_RECT_ROW')
+    a.mov('R2', 'R12')
+    a.shl('R12', 6)
+    a.mov('R2', 'R13')
+    a.shl('R13', 3)
+    a.emit('SUB R12,R13')                # R13 = y*56
+    a.mov('R1', 'R12')
+    a.shr('R12', 2)
+    a.emit('ADD R12,R13')
+    a.mov('R13', 'R7')                   # word address
+    a.mov('R3', 'R8')
+    a.mov('R1', 'R9')
+    # Head partial word if x is not word-aligned.
+    a.mov('R9', 'R12')
+    a.andi('R12', 3)
+    a.tst('R12')
+    a.jz('GFX_RECT_FULL')
+    a.li('R13', 4)
+    a.emit('SUB R13,R12')                # R12 = 4 - (x & 3)
+    a.mov('R12', 'R13')                  # n = pixels in head word
+    a.cmpr('R8', 'R13')
+    a.jnc('GFX_RECT_HEAD_N')
+    a.mov('R8', 'R13')                   # n = min(n, w)
+    a.label('GFX_RECT_HEAD_N')
+    a.mov('R9', 'R16')
+    a.andi('R16', 3)
+    a.shl('R16', 2)                      # nibble shift
+    _gfx_mask_bits(a, 'R13', 'R16')      # R15 = mask
+    a.mov('R13', 'R16')                  # save n (RMW clobbers R13)
+    a.mov('R6', 'R12')
+    a.emit('AND R15,R12')                # bits
+    a.mov('R7', 'R14')
+    a.call('GFX_RMW')
+    a.inc('R7')
+    a.emit('ADD R16,R9')                 # cx += n
+    a.mov('R16', 'R26')
+    a.emit('SUB R8,R26')                 # R26 = rem - n
+    a.mov('R26', 'R8')
+    a.label('GFX_RECT_FULL')
+    a.mov('R8', 'R13')
+    a.shr('R13', 2)                      # whole words
+    a.tst('R13')
+    a.jz('GFX_RECT_TAIL')
+    a.li('R26', GFX_ADDR)
+    a.emit('STORE R7,R26')
+    a.li('R14', GFX_DATA)
+    a.label('GFX_RECT_WORDS')
+    a.emit('STORE R6,R14')
+    a.dec('R13')
+    a.tst('R13')
+    a.jnz('GFX_RECT_WORDS')
+    a.mov('R8', 'R13')
+    a.shr('R13', 2)
+    a.emit('ADD R13,R7')                 # addr += words
+    a.shl('R13', 2)
+    a.emit('ADD R13,R9')                 # cx += words*4
+    a.mov('R13', 'R26')
+    a.emit('SUB R8,R26')
+    a.mov('R26', 'R8')                   # rem -= words*4
+    a.label('GFX_RECT_TAIL')
+    a.tst('R8')
+    a.jz('GFX_RECT_NEXT')
+    _gfx_mask_bits(a, 'R8')              # R15 = mask
+    a.mov('R6', 'R12')
+    a.emit('AND R15,R12')
+    a.mov('R7', 'R14')
+    a.call('GFX_RMW')
+    a.label('GFX_RECT_NEXT')
+    a.inc('R2')
+    a.dec('R4')
+    a.tst('R4')
+    a.jnz('GFX_RECT_ROW')
+    a.label('GFX_RECT_DONE')
+    a.dispatch()
+
+    # gfx_blit / gfx_mask share the loop shape:
+    # R1 x, R2 y, R3 w, R4 h, R5 src, R6 trans (blit) or col
+    # (mask), R7 dx, R8 dy, R9 row stride bytes, R16 cached
+    # source byte.  Row byte offset is kept in VMVARS+15 and a
+    # fully-on-screen flag in VMVARS+13 (both free outside
+    # API_CALL, which is the only other user of VMVARS+2..13);
+    # the flag lets the common case skip per-pixel clipping.
+    for name in ('BLIT', 'MASK'):
+        a.label(f'H_GFX_{name}')
+        a.popv('R6')
+        a.popv('R5')
+        a.popv('R4')
+        a.popv('R3')
+        a.popv('R2')
+        a.popv('R1')
+        for reg in ('R3', 'R4'):
+            a.tst(reg)
+            a.jz(f'GFX_{name}_DONE')
+            _gfx_sign_jump(a, reg, f'GFX_{name}_DONE')
+        a.mov('R3', 'R9')
+        if name == 'BLIT':
+            a.inc('R9')
+            a.shr('R9', 1)               # stride (w+1)//2
+        else:
+            a.li('R26', 7)
+            a.emit('ADD R26,R9')
+            a.shr('R9', 3)               # stride (w+7)//8
+        # Fully on screen?  x>=0, y>=0, x+w<=224, y+h<=160.
+        a.li('R12', 0)
+        a.li('R26', 'VMVARS+13')
+        a.emit('STORE R12,R26')
+        _gfx_sign_jump(a, 'R1', f'GFX_{name}_CLIP')
+        _gfx_sign_jump(a, 'R2', f'GFX_{name}_CLIP')
+        a.mov('R1', 'R12')
+        a.emit('ADD R3,R12')
+        a.cmpi('R12', GFX_W + 1)
+        a.jnc(f'GFX_{name}_CLIP')        # x+w > 224
+        a.mov('R2', 'R12')
+        a.emit('ADD R4,R12')
+        a.cmpi('R12', GFX_H + 1)
+        a.jnc(f'GFX_{name}_CLIP')        # y+h > 160
+        a.li('R12', 1)
+        a.li('R26', 'VMVARS+13')
+        a.emit('STORE R12,R26')
+        a.label(f'GFX_{name}_CLIP')
+        a.li('R8', 0)                    # dy
+        a.li('R16', 0)                   # row offset
+        a.label(f'GFX_{name}_ROW')
+        a.li('R26', 'VMVARS+15')
+        a.emit('STORE R16,R26')
+        a.li('R7', 0)                    # dx
+        a.label(f'GFX_{name}_COL')
+        if name == 'BLIT':
+            # Fetch a fresh source byte on even dx, reuse it
+            # (high nibble) on odd dx.
+            a.mov('R7', 'R27')
+            a.andi('R27', 1)
+            a.tst('R27')
+            a.jnz(f'GFX_{name}_ODD')
+            a.li('R26', 'VMVARS+15')
+            a.emit('LOAD R26,R11')
+            a.mov('R7', 'R12')
+            a.shr('R12', 1)
+            a.emit('ADD R12,R11')        # index = row + dx/2
+            a.mov('R5', 'R10')
+            a.call('BFETCH')
+            a.mov('R12', 'R16')
+            a.andi('R12', 15)            # low nibble = left px
+            a.jmp(f'GFX_{name}_HAVE')
+            a.label(f'GFX_{name}_ODD')
+            a.mov('R16', 'R12')
+            a.shr('R12', 4)
+            a.andi('R12', 15)            # high nibble
+            a.label(f'GFX_{name}_HAVE')
+            a.cmpr('R12', 'R6')
+            a.jz(f'GFX_{name}_NEXT')     # transparent colour
+        else:
+            # Fetch a fresh source byte every 8 pixels, then
+            # shift it left so the next bit is always bit 7.
+            a.mov('R7', 'R27')
+            a.andi('R27', 7)
+            a.tst('R27')
+            a.jnz(f'GFX_{name}_BIT')
+            a.li('R26', 'VMVARS+15')
+            a.emit('LOAD R26,R11')
+            a.mov('R7', 'R12')
+            a.shr('R12', 3)
+            a.emit('ADD R12,R11')        # index = row + dx/8
+            a.mov('R5', 'R10')
+            a.call('BFETCH')
+            a.mov('R12', 'R16')
+            a.label(f'GFX_{name}_BIT')
+            a.mov('R16', 'R12')
+            a.shl('R16', 1)
+            a.andi('R12', 0x80)
+            a.tst('R12')
+            a.jz(f'GFX_{name}_NEXT')     # clear bit: skip
+            a.mov('R6', 'R12')           # colour
+        a.mov('R1', 'R10')
+        a.emit('ADD R7,R10')             # px = x + dx
+        a.mov('R2', 'R11')
+        a.emit('ADD R8,R11')             # py = y + dy
+        a.li('R26', 'VMVARS+13')
+        a.emit('LOAD R26,R27')
+        a.tst('R27')
+        a.jnz(f'GFX_{name}_PLOT')        # fully on screen
+        _gfx_clip_pixel(a, f'GFX_{name}_NEXT')
+        a.label(f'GFX_{name}_PLOT')
+        a.call('GFX_PLOT')
+        a.label(f'GFX_{name}_NEXT')
+        a.inc('R7')
+        a.cmpr('R7', 'R3')
+        a.jc(f'GFX_{name}_COL')
+        a.li('R26', 'VMVARS+15')
+        a.emit('LOAD R26,R16')
+        a.emit('ADD R9,R16')             # row offset += stride
+        a.inc('R8')
+        a.cmpr('R8', 'R4')
+        a.jc(f'GFX_{name}_ROW')
+        a.label(f'GFX_{name}_DONE')
+        a.dispatch()
+
+def gfx_subroutines(a):
+    # GFX_RMW: R14 word address, R15 nibble mask, R12 bits ->
+    # framebuffer word = (old & ~mask) | bits.  Clobbers
+    # R13/R26/R27; preserves R12/R14/R15.
+    a.label('GFX_RMW')
+    a.li('R26', GFX_ADDR)
+    a.emit('STORE R14,R26')
+    a.li('R26', GFX_DATA)
+    a.emit('LOAD R26,R13')               # current word
+    a.mov('R15', 'R26')
+    a.li('R27', 0xFFFF)
+    a.emit('SUB R27,R26')                # R26 = ~mask
+    a.emit('AND R26,R13')
+    a.emit('OR R12,R13')
+    a.li('R26', GFX_ADDR)
+    a.emit('STORE R14,R26')
+    a.li('R26', GFX_DATA)
+    a.emit('STORE R13,R26')
+    a.ret()
+
+    # GFX_PLOT: R10 x, R11 y (both in bounds), R12 colour.
+    # Clobbers R12-R15/R26/R27; preserves R10/R11.
+    a.label('GFX_PLOT')
+    a.mov('R10', 'R13')
+    a.andi('R13', 3)                     # nibble position
+    a.andi('R12', 15)
+    a.tst('R13')
+    a.jz('GFX_PLOT_P0')
+    a.cmpi('R13', 1)
+    a.jz('GFX_PLOT_P1')
+    a.cmpi('R13', 2)
+    a.jz('GFX_PLOT_P2')
+    a.li('R15', 0xF000)
+    a.shl('R12', 12)
+    a.jmp('GFX_PLOT_ADDR')
+    a.label('GFX_PLOT_P2')
+    a.li('R15', 0x0F00)
+    a.shl('R12', 8)
+    a.jmp('GFX_PLOT_ADDR')
+    a.label('GFX_PLOT_P1')
+    a.li('R15', 0x00F0)
+    a.shl('R12', 4)
+    a.jmp('GFX_PLOT_ADDR')
+    a.label('GFX_PLOT_P0')
+    a.li('R15', 0x000F)
+    a.label('GFX_PLOT_ADDR')
+    a.mov('R11', 'R14')
+    a.shl('R14', 6)
+    a.mov('R11', 'R13')
+    a.shl('R13', 3)
+    a.emit('SUB R14,R13')                # R13 = y*56
+    a.mov('R10', 'R14')
+    a.shr('R14', 2)
+    a.emit('ADD R14,R13')                # R13 = word address
+    a.mov('R13', 'R14')
+    a.push('R30')
+    a.call('GFX_RMW')
+    a.pop('R30')
+    a.ret()
 
 
 def vm_runtime(app):
@@ -1177,9 +1737,11 @@ def vm_runtime(app):
     a.call('STRLENB_SUB')
     a.pushv()
     a.dispatch()
+    if app.uses_gfx:
+        gfx_handlers(a)
     return a
 
-def vm_subroutines(a):
+def vm_subroutines(a, app=None):
     # MUL16: R12 * R13 -> R12 (low 16 bits). Clobbers R13-R15.
     a.label('MUL16')
     a.li('R14', 0)
@@ -1616,6 +2178,9 @@ def vm_subroutines(a):
     a.pop('R30')
     a.ret()
 
+    if app is not None and app.uses_gfx:
+        gfx_subroutines(a)
+
     # API_CALL: SYSCALL with R1=fn, R2..R4 args; preserves VM
     # registers R18-R25, R28, R29, R30; result in R1.
     a.label('API_CALL')
@@ -1666,12 +2231,13 @@ def emit_source(app):
     data_region(app.bc_off, 'BYTECODE',
                 packed_words(bytes(app.code)))
     data_region(app.jmptab_off, 'JMPTAB',
-                [f'H_{op}' for op in OPS])
+                [f'H_{op}' for op in
+                 (OPS if app.uses_gfx else OPS[:BASE_OPS])])
     data_region(app.vars_off, 'VMVARS', [12345, 0])
     # Buffers/arrays/stacks live from here; zeroed at entry.
     data_region(app.buffers_off, 'BUFFERS_START', [0])
     lines.append('CODEORG 0')
-    asm = vm_subroutines(vm_runtime(app))
+    asm = vm_subroutines(vm_runtime(app), app)
     lines.extend(asm.lines)
     return '\n'.join(lines) + '\n'
 
@@ -1729,6 +2295,8 @@ register('TREK', 'Star Trek game')
 register('GALAXIAN', 'colour formation shooter')
 register('PACMAN', 'colour maze chase')
 register('GRIDFIRE', 'colour grid shooter')
+register('KIP', 'Commander Kip bitmap platformer')
+register('JUNE', 'June of the Jungle bitmap platformer')
 
 if __name__ == '__main__':
     main()

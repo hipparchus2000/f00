@@ -372,6 +372,114 @@ HANDLER:
   check(!sim.ay.ctx, 'AY headless: no AudioContext, silent');
 }
 
+// Bitmap graphics: MMIO 0x7FD0-0x7FD7 through the simulator,
+// mirroring tools/f00_system.py (224x160 4bpp, palette16 RGB444,
+// framebuffer 8960 words, scroll wrap, frame per chunk).
+{
+  const sim = new global.__F00Simulator();
+  check(sim.readDataMem(0x7FD0) === 0 && !sim.gfxEnabled,
+        'GFX_CTRL reset: text mode');
+  check(sim.gfxFb.length === 8960 && sim.gfxPalette.length === 16,
+        'GFX framebuffer 8960 words, palette 16');
+  sim.writeDataMem(0x7FD5, 10);              // scroll X
+  sim.writeDataMem(0x7FD6, 20);              // scroll Y
+  sim.writeDataMem(0x7FD0, 0b111);           // enable+clear+reset
+  check(sim.gfxEnabled && sim.readDataMem(0x7FD0) === 1 &&
+        sim.gfxScrollX === 0 && sim.gfxScrollY === 0 &&
+        sim.screenDirty,
+        'GFX_CTRL enable+clear+reset scroll, readback, dirty');
+  // Packed pixels, nibble0 leftmost, addr auto-inc + wrap.
+  sim.writeDataMem(0x7FD1, 0);
+  sim.writeDataMem(0x7FD2, 0x3210);
+  sim.writeDataMem(0x7FD2, 0x7654);
+  check(sim.readDataMem(0x7FD1) === 2 &&
+        [0,1,2,3,4,5,6,7].every((v, x) => sim.gfxPixel(x, 0) === v),
+        'GFX_DATA packing nibble0 leftmost + addr auto-inc');
+  sim.writeDataMem(0x7FD1, 0);
+  check(sim.readDataMem(0x7FD2) === 0x3210 &&
+        sim.readDataMem(0x7FD1) === 1,
+        'GFX_DATA readback auto-increments addr');
+  sim.writeDataMem(0x7FD1, 8959);
+  sim.writeDataMem(0x7FD2, 0xF000);
+  check(sim.readDataMem(0x7FD1) === 0 &&
+        sim.gfxPixel(223, 159) === 0xF,
+        'GFX addr wraps 8959 -> 0, corner pixel');
+  check(sim.ram[0x7FD0] === 0 && sim.ram[0x7FD2] === 0,
+        'GFX MMIO does not land in RAM');
+  // Palette: VGA defaults, write auto-inc, read does not.
+  check(sim.gfxPalette[6] === 0xA50 && sim.gfxPalette[15] === 0xFFF &&
+        sim.gfxRgb(3, 0).join(',') === '0,170,170',
+        'GFX default VGA palette RGB444');
+  sim.writeDataMem(0x7FD3, 1);
+  sim.writeDataMem(0x7FD4, 0x123);
+  check(sim.readDataMem(0x7FD3) === 2 &&
+        sim.gfxPalette[1] === 0x123 &&
+        sim.gfxRgb(1, 0).join(',') === '17,34,51',
+        'GFX_PAL_DATA write auto-increments index');
+  sim.writeDataMem(0x7FD3, 15);
+  check(sim.readDataMem(0x7FD4) === 0xFFF &&
+        sim.readDataMem(0x7FD3) === 15,
+        'GFX_PAL_DATA read does not auto-increment');
+  // Scroll wrap (mod on write, display wraps).
+  sim.writeDataMem(0x7FD0, 0b101);           // enable, reset scroll
+  sim.writeDataMem(0x7FD1, 0);
+  sim.writeDataMem(0x7FD2, 0x0001);          // (0,0) = 1
+  sim.writeDataMem(0x7FD1, 8959);
+  sim.writeDataMem(0x7FD2, 0x2000);          // (223,159) = 2
+  sim.writeDataMem(0x7FD5, 224 + 223);
+  sim.writeDataMem(0x7FD6, 160 + 159);
+  check(sim.readDataMem(0x7FD5) === 223 &&
+        sim.readDataMem(0x7FD6) === 159 &&
+        sim.gfxPixel(0, 0) === 2 && sim.gfxPixel(1, 1) === 1,
+        'GFX scroll mod 224/160 and display wrap');
+  // Clear framebuffer, keeping enabled.
+  sim.writeDataMem(0x7FD0, 0b011);
+  check(sim.gfxEnabled && sim.gfxFb.every(w => w === 0),
+        'GFX_CTRL clear framebuffer');
+  // Frame counter: advances per chunk (gfxAdvanceFrame, called
+  // by the DOS rAF loop), W clears.
+  check(sim.readDataMem(0x7FD7) === 0, 'GFX_FRAME reset 0');
+  sim.gfxAdvanceFrame();
+  sim.gfxAdvanceFrame();
+  check(sim.readDataMem(0x7FD7) === 2, 'GFX_FRAME advances per chunk');
+  sim.writeDataMem(0x7FD7, 0);
+  check(sim.readDataMem(0x7FD7) === 0, 'GFX_FRAME write clears');
+  // Disable restores text mode state.
+  sim.writeDataMem(0x7FD0, 0);
+  check(!sim.gfxEnabled && sim.readDataMem(0x7FD0) === 0 &&
+        sim.screenDirty, 'GFX_CTRL disable -> text mode, dirty');
+  // Canvas overlay markup/CSS: inside the focusable dosScreen
+  // div, pixelated, no pointer events (focus/typing preserved),
+  // text in its own div so text rendering cannot wipe the canvas.
+  check(html.includes('id="gfxCanvas" width="224" height="160"') &&
+        html.includes('image-rendering: pixelated') &&
+        html.includes('pointer-events: none') &&
+        html.includes('id="dosText"') &&
+        html.includes('textEl.innerHTML = html'),
+        'GFX canvas overlay markup/CSS, dosText split');
+}
+{
+  // Assembled program poking the bitmap registers (CPU LOAD/STORE
+  // path, not just host writeDataMem).
+  const { sim } = runProgram(`
+        LOADIMM R1,0x7FD0
+        LOADIMM R2,7
+        STORE R2,R1
+        LOADIMM R1,0x7FD1
+        LOADIMM R2,0
+        STORE R2,R1
+        LOADIMM R1,0x7FD2
+        LOADIMM R2,0x3210
+        STORE R2,R1
+        LOADIMM R1,0x7FD0
+        LOAD R1,R3
+HALT:   JUMPRIMM HALT
+  `);
+  check(sim.gfxEnabled && sim.registers[3] === 1 &&
+        sim.gfxPixel(0, 0) === 0 && sim.gfxPixel(3, 0) === 3,
+        'GFX assembled program enable + pixel + CTRL readback');
+}
+
 console.log(fails === 0 ? 'WEB IDE TESTS: ALL PASS'
                         : `WEB IDE TESTS: ${fails} FAILURES`);
 process.exit(fails === 0 ? 0 : 1);

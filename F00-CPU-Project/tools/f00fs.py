@@ -61,7 +61,8 @@ ENTRY_ADDR = 0x2000
 DATA_ADDR = 0x3000
 PROGRAMS = ('hangman', 'guess', 'wumpus', 'quiz', 'banner', 'monitor',
             'edit', 'vi', 'calc', 'wordpro', 'basic', 'forth', 'advent', 'trek', 'robots', 'snake', 'blocks', 'hex', 'grep', 'sort', 'wc', 'term',
-            'cal', 'rpn', 'disasm', 'music')
+            'cal', 'rpn', 'disasm', 'music', 'galaxian', 'pacman',
+            'gridfire', 'kip', 'june')
 
 _NAME_RE = re.compile(r"^[A-Z0-9$%'\-_@~`!(){}^#&]{1,8}"
                       r"(\.[A-Z0-9$%'\-_@~`!(){}^#&]{1,3})?$")
@@ -485,7 +486,8 @@ README_TXT = (
     'Editors: EDIT (nano-like) VI WORDPRO CALC (spreadsheet)\r\n'
     'Languages: BASIC FORTH\r\n'
     'Games: HANGMAN GUESS WUMPUS QUIZ ADVENT TREK ROBOTS\r\n'
-    '       SNAKE BLOCKS BANNER\r\n'
+    '       SNAKE BLOCKS BANNER GALAXIAN PACMAN GRIDFIRE\r\n'
+    'Bitmap: KIP (Commander Kip) JUNE (June of the Jungle)\r\n'
     'Sound: MUSIC (AY 3-channel demo, HDMI/WebAudio)\r\n'
     'Utilities: HEX GREP SORT WC TERM CAL RPN DISASM MONITOR\r\n'
     'Files on A: (SD) or R: (RAM disk), 8.3 names.\r\n'

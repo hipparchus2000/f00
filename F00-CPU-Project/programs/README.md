@@ -56,6 +56,8 @@ and keyboard services via the DOS SYSCALL API, see
 | `galaxian.f00` | Colour formation shooter: swooping attackers, lives/score/waves, arrows + SPACE |
 | `pacman.f00` | Colour maze chase (original maze): dots, four ghosts, corner pellets, arrows/WASD |
 | `gridfire.f00` | Llamasoft-inspired colour grid shooter (original): lane enemies, cycling grid, arrows + SPACE |
+| `kip.f00` | Commander Kip: bitmap side-scrolling platformer (original), 2 tile levels, stomping, springs, stars, exit doors, AY effects |
+| `june.f00` | June of the Jungle: bitmap jungle platformer (original), 2 levels, vine climbing, knife throwing, gems, temple doors, AY effects |
 | `hex.f00` | Hex editor/dump |
 | `grep.f00` / `sort.f00` / `wc.f00` | Text utilities |
 | `term.f00` | UART terminal with XMODEM send/receive |
@@ -230,11 +232,57 @@ GALAXIAN, PACMAN and GRIDFIRE use character-cell colour on the
 existing 80x25 VGA-attribute screen (`attr()` in the app VM,
 simulator `SCR_ATTR`, web IDE attribute rendering, Tang HDMI
 text char+attr cells) -- no VHDL change and no new MMIO.
-Sound effects are a silent `sfx()` hook with a TODO until the
-AY-3-8910-style synth is wired into simulator/IDE app calls.
 
-Next slice (documented, not built): a bitmap graphics mode
-(e.g. 320x240, framebuffer in PSRAM, palette, mode register in
-MMIO, simulator + IDE canvas + Tang video testbench) for true
-sprites.  Character-cell colour was chosen first so the games
-are playable in the IDE and on the Tang immediately.
+KIP and JUNE use the bitmap graphics mode: 224x160 pixels,
+4 bits per pixel, palette of 16 RGB444 colours, MMIO at
+`0x7FD0`-`0x7FD7` (CTRL enable/clear/scroll-reset, ADDR
+framebuffer word address with auto-increment, DATA 4
+pixels/word with nibble 0 leftmost and read-back for
+read-modify-write, PAL_IDX/PAL_DATA, SCROLL_X/SCROLL_Y with
+hardware wrap, FRAME counter).  The app VM exposes it as
+builtins in `gen_apps.py`:
+
+| builtin | meaning |
+|---|---|
+| `gfx_mode(on)` | enable bitmap (and reset scroll) or return to text |
+| `gfx_clear(col)` | fill the framebuffer (colour 0 pulses the CTRL clear bit) |
+| `gfx_pixel(x, y, col)` | plot one pixel, clipped |
+| `gfx_rect(x, y, w, h, col)` | filled rectangle, clipped, word-wide fills |
+| `gfx_blit(x, y, w, h, src, trans)` | packed-nibble sprite (2px/byte, low nibble = left pixel, row stride `(w+1)//2`); `trans` is a colour index to skip, 16 = opaque; clipped, negative x/y allowed |
+| `gfx_mask(x, y, w, h, src, col)` | 1bpp mask (MSB first, row stride `(w+7)//8`) in one colour; clipped |
+| `gfx_scroll(x, y)` | hardware scroll registers (wrap) |
+| `gfx_palette(i, rgb444)` | set palette entry |
+| `gfx_frame()` | frame counter |
+| `gfx_vsync()` | wait for the frame counter to change, with a poll timeout so a non-advancing counter cannot hang the app |
+
+The gfx opcodes are appended after the original opcode set
+(numbers unchanged) and the native handlers are only emitted
+into apps that call `gfx_*`, so non-graphics apps are
+byte-identical to before.  A graphics app's VM runtime is
+4034 code words of the 4096-word DOS code segment; app data
+(code segment aside) must still fit the 4096-word data
+segment, which is the binding limit for the two games
+(KIP 3993 words, JUNE 4090 words, including bytecode, packed
+sprites/maps and stacks).
+
+Both games are original platformers with two tile levels
+each, a title screen, HUD (score/level/lives), AY sound
+effects, game-over/win screens and Q quitting back to text
+mode (`gfx_mode(0)`, clear, message).  The camera follows the
+player in tile steps: visible tiles are fully redrawn when
+the camera tile changes (or score/lives change), and between
+steps only sprites are erased by redrawing the tiles under
+them and redrawn through the native blit/mask loops.  A
+bytecode VM cannot afford a full redraw every frame, and
+toroidal hardware scroll would need edge-strip tile slicing
+plus a moving HUD; tile-step camera is the performant simple
+choice (the scroll registers are still used for KIP's title
+intro).  Background is sky plus tile decorations, so tile
+redraw exactly restores what a sprite covered.  Level maps and sprite patterns are kept as readable
+comments in `programs/src/kip.py` / `june.py` next to the
+packed data actually stored (4 bits/tile, packed nibbles /
+1bpp masks), because unpacked strings would not fit the data
+segment.  Controls: KIP arrows/WASD move, SPACE/W/UP jump,
+S/DOWN stop; JUNE arrows/WASD move and climb vines,
+W/UP jumps off a vine or from the ground, SPACE throws the
+knife.  Q or ESC quits either game.

@@ -12,6 +12,11 @@
 --   0x7FFD KB_STATUS  R bit0 ready, bit1 overflow, [15:8] count
 --   0x7FFE SCR_ATTR   R/W attribute, default 0x07
 --   0x7FFF UART       as before (decoded in f00_cpu_top)
+--   0x7FD0..0x7FD7 bitmap mode registers (f00_video_text):
+--                  GFX_CTRL, GFX_ADDR, GFX_DATA, GFX_PAL_IDX,
+--                  GFX_PAL_DATA, GFX_SCROLL_X, GFX_SCROLL_Y,
+--                  GFX_FRAME (224x160x4bpp, see that file);
+--                  0x7FD8..0x7FDF unassigned, read 0
 --   0x7FE0..0x7FEF AY-3-8910-style sound registers R0..R15
 --                  (f00_ay8910; 48 kHz stereo into the HDMI
 --                  data islands, see f00_hdmi_audio)
@@ -266,6 +271,22 @@ architecture rtl of f00_tang_soc is
     signal kb_ready, kb_overflow : std_logic;
     signal vid_putc_we, vid_cursor_we, vid_ctrl_we, vid_attr_we :
         std_logic;
+
+    -- bitmap mode registers 0x7FD0..0x7FD7
+    signal gfx_sel : std_logic;
+    signal gfx_rdata : std_logic_vector(15 downto 0);
+    signal gfx_ctrl_we, gfx_addr_we, gfx_data_we, gfx_data_re :
+        std_logic;
+    signal gfx_pal_idx_we, gfx_pal_data_we : std_logic;
+    signal gfx_scroll_x_we, gfx_scroll_y_we, gfx_frame_we :
+        std_logic;
+    signal gfx_ctrl_rdata, gfx_addr_rdata, gfx_data_rdata :
+        std_logic_vector(15 downto 0);
+    signal gfx_pal_idx_rdata, gfx_pal_data_rdata :
+        std_logic_vector(15 downto 0);
+    signal gfx_scroll_x_rdata, gfx_scroll_y_rdata :
+        std_logic_vector(15 downto 0);
+    signal gfx_frame_rdata : std_logic_vector(15 downto 0);
     signal kb_raw_pop, kb_ascii_pop, kb_clear : std_logic;
 
     -- AY sound
@@ -357,17 +378,52 @@ begin
     mmio_we  <= dmem_we and mmio_sel;
     ay_sel <= '1' when dmem_addr(15 downto 4) = x"7FE" else '0';
     ay_we  <= dmem_we and ay_sel;
+    gfx_sel <= '1' when dmem_addr(15 downto 4) = x"7FD" else '0';
     load_done <= dmem_en and not dmem_we;
 
     ram_b_addr  <= LOAD_ADDR when LOAD_WE = '1' else dmem_addr;
     ram_b_wdata <= LOAD_DATA when LOAD_WE = '1' else dmem_wdata;
     ram_b_we    <= LOAD_WE or
                    (dmem_we and not mmio_sel and not window_sel
-                    and not ay_sel);
+                    and not ay_sel and not gfx_sel);
     dmem_rdata  <= psram_rdata when window_sel = '1' else
                    mmio_rdata when mmio_sel = '1' else
                    x"00" & ay_rdata when ay_sel = '1' else
+                   gfx_rdata when gfx_sel = '1' else
                    ram_b_rdata;
+
+    -- bitmap register write pulses (STORE3, as the other MMIO)
+    -- and the GFX_DATA read pulse (LOAD3: data is sampled by
+    -- the CPU at the end of that cycle, then the address
+    -- auto-increments, exactly as KB_DATA pop works)
+    gfx_ctrl_we     <= dmem_we when dmem_addr = x"7FD0" else '0';
+    gfx_addr_we     <= dmem_we when dmem_addr = x"7FD1" else '0';
+    gfx_data_we     <= dmem_we when dmem_addr = x"7FD2" else '0';
+    gfx_data_re     <= load_done when dmem_addr = x"7FD2" else '0';
+    gfx_pal_idx_we  <= dmem_we when dmem_addr = x"7FD3" else '0';
+    gfx_pal_data_we <= dmem_we when dmem_addr = x"7FD4" else '0';
+    gfx_scroll_x_we <= dmem_we when dmem_addr = x"7FD5" else '0';
+    gfx_scroll_y_we <= dmem_we when dmem_addr = x"7FD6" else '0';
+    gfx_frame_we    <= dmem_we when dmem_addr = x"7FD7" else '0';
+
+    -- bitmap register read mux
+    process(dmem_addr, gfx_ctrl_rdata, gfx_addr_rdata,
+            gfx_data_rdata, gfx_pal_idx_rdata,
+            gfx_pal_data_rdata, gfx_scroll_x_rdata,
+            gfx_scroll_y_rdata, gfx_frame_rdata)
+    begin
+        case dmem_addr(3 downto 0) is
+            when x"0"   => gfx_rdata <= gfx_ctrl_rdata;
+            when x"1"   => gfx_rdata <= gfx_addr_rdata;
+            when x"2"   => gfx_rdata <= gfx_data_rdata;
+            when x"3"   => gfx_rdata <= gfx_pal_idx_rdata;
+            when x"4"   => gfx_rdata <= gfx_pal_data_rdata;
+            when x"5"   => gfx_rdata <= gfx_scroll_x_rdata;
+            when x"6"   => gfx_rdata <= gfx_scroll_y_rdata;
+            when x"7"   => gfx_rdata <= gfx_frame_rdata;
+            when others => gfx_rdata <= x"0000";
+        end case;
+    end process;
 
     ----------------------------------------------------------------
     sd : entity work.f00_sd_card
@@ -430,7 +486,32 @@ begin
             DE => VIDEO_DE, FRAME => open,
             AUDIO_L => ay_sample_l, AUDIO_R => ay_sample_r,
             AUDIO_VALID => ay_sample_valid,
-            AUDIO_OVERFLOW => ay_overflow);
+            AUDIO_OVERFLOW => ay_overflow,
+            GFX_CTRL_WE => gfx_ctrl_we,
+            GFX_CTRL_WDATA => dmem_wdata,
+            GFX_CTRL_RDATA => gfx_ctrl_rdata,
+            GFX_ADDR_WE => gfx_addr_we,
+            GFX_ADDR_WDATA => dmem_wdata,
+            GFX_ADDR_RDATA => gfx_addr_rdata,
+            GFX_DATA_WE => gfx_data_we,
+            GFX_DATA_WDATA => dmem_wdata,
+            GFX_DATA_RE => gfx_data_re,
+            GFX_DATA_RDATA => gfx_data_rdata,
+            GFX_PAL_IDX_WE => gfx_pal_idx_we,
+            GFX_PAL_IDX_WDATA => dmem_wdata,
+            GFX_PAL_IDX_RDATA => gfx_pal_idx_rdata,
+            GFX_PAL_DATA_WE => gfx_pal_data_we,
+            GFX_PAL_DATA_WDATA => dmem_wdata,
+            GFX_PAL_DATA_RDATA => gfx_pal_data_rdata,
+            GFX_SCROLL_X_WE => gfx_scroll_x_we,
+            GFX_SCROLL_X_WDATA => dmem_wdata,
+            GFX_SCROLL_X_RDATA => gfx_scroll_x_rdata,
+            GFX_SCROLL_Y_WE => gfx_scroll_y_we,
+            GFX_SCROLL_Y_WDATA => dmem_wdata,
+            GFX_SCROLL_Y_RDATA => gfx_scroll_y_rdata,
+            GFX_FRAME_WE => gfx_frame_we,
+            GFX_FRAME_RDATA => gfx_frame_rdata,
+            DBG_RGB => open);
 
     ay : entity work.f00_ay8910
         port map (
@@ -462,6 +543,14 @@ begin
         ay_sample_r <= (others => '0');
         ay_sample_valid <= '0';
         ay_overflow <= '0';
+        gfx_ctrl_rdata <= (others => '0');
+        gfx_addr_rdata <= (others => '0');
+        gfx_data_rdata <= (others => '0');
+        gfx_pal_idx_rdata <= (others => '0');
+        gfx_pal_data_rdata <= (others => '0');
+        gfx_scroll_x_rdata <= (others => '0');
+        gfx_scroll_y_rdata <= (others => '0');
+        gfx_frame_rdata <= (others => '0');
     end generate gen_no_video;
 
     kbd : entity work.f00_ps2_kbd

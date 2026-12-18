@@ -167,3 +167,39 @@ fast for the same EP (halve EP for AY-identical timing);
 the volume curve is a ~3 dB/step approximation of the AY's
 DAC; period 0 is treated as 1; no I/O ports. Try `MUSIC`
 for a three-channel demo; SNAKE and BLOCKS blip.
+
+## Bitmap graphics mode at 0x7FD0
+
+Jeff, 18 Dec 2026: after the character-cell colour games, a
+bitmap mode for Keen/Jill-class platformers. Design choice:
+**224×160 pixels, 4 bits per pixel, 16-colour palette
+(RGB444)**, framebuffer 8,960 words (17.5 KiB, ~143 Kbit).
+That fits the Tang Nano 9K's free BSRAM (~156 Kbit of
+468 Kbit after unified RAM, text cells, font and queues), so
+the framebuffer is BSRAM-resident and scanout does not depend
+on the unverified PSRAM/HyperRAM wrapper. Displayed scaled
+×3 = 672×480 centred in the 720×480 HDMI timing, with
+hardware scroll wrap for smooth platformer cameras. Single
+buffer: draw during/after vsync, some tearing is possible;
+the PSRAM framebuffer (320×240×8bpp and double buffering)
+remains a future option once PSRAM is proven on hardware.
+
+| Addr | Register |
+|---|---|
+| `0x7FD0` | GFX_CTRL: W bit0 enable bitmap (0 = text), bit1 clear framebuffer, bit2 reset scroll; R bit0 enable, bit1 clear-busy |
+| `0x7FD1` | GFX_ADDR: framebuffer word address 0–8959, auto-increments (wrap) on GFX_DATA access |
+| `0x7FD2` | GFX_DATA: packed 4 pixels per word, nibble 0 (bits 3:0) = leftmost; R/W |
+| `0x7FD3` | GFX_PAL_IDX: palette index 0–15 |
+| `0x7FD4` | GFX_PAL_DATA: RGB444 (bits 11:8 R, 7:4 G, 3:0 B), write auto-increments index |
+| `0x7FD5` | GFX_SCROLL_X: 0–223, display wraps |
+| `0x7FD6` | GFX_SCROLL_Y: 0–159, display wraps |
+| `0x7FD7` | GFX_FRAME: R frame counter (increments each frame), W clears |
+
+Default palette is the VGA 16 colours. Programs normally use
+the app-VM builtins (`gfx_mode`, `gfx_clear`, `gfx_pixel`,
+`gfx_rect`, `gfx_blit`, `gfx_mask`, `gfx_scroll`,
+`gfx_palette`, `gfx_frame`, `gfx_vsync` in
+`programs/gen_apps.py`) rather than poking registers, and
+must restore text mode (`gfx_mode(0)`) before exiting to DOS.
+Games: `KIP` (Commander Kip, Keen-inspired) and `JUNE`
+(June of the Jungle, Jill-inspired), both original.

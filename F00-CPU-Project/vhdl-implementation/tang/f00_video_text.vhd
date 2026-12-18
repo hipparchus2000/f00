@@ -54,6 +54,43 @@
 -- ELVDS_OBUF) and live in f00_tang_top.vhd behind a generic; this
 -- file outputs parallel 10-bit symbols per channel.
 --
+-- Bitmap mode (18 Dec 2026): 224x160, 4bpp, 16-colour RGB444
+-- palette, framebuffer 8960 words x 16 (4 pixels/word, nibble 0
+-- in bits 3:0 is the leftmost pixel) in BSRAM in this entity
+-- (8960x16 = 143,360 bits; expect 9 Gowin 18Kbit BSRAM blocks).
+-- Displayed scaled x3 = 672x480 centred in 720x480 (24-pixel
+-- side borders in palette colour 0), hardware scroll with wrap.
+-- Single buffer: writes during active video can tear; software
+-- should draw in blanking or accept it (GFX_FRAME helps pace).
+-- Contract registers (decoded by the SoC wrapper, 0x7FD0..7):
+--   0x7FD0 GFX_CTRL     W bit0 enable bitmap, bit1 clear
+--                       framebuffer (self-clearing; clear-busy
+--                       while the FSM zeroes 8960 words, about
+--                       0.33 ms), bit2 reset scroll;
+--                       R bit0 enable, bit1 clear-busy
+--   0x7FD1 GFX_ADDR     R/W word address 0..8959 (writes taken
+--                       modulo 8960), auto-increment with wrap
+--                       on GFX_DATA access
+--   0x7FD2 GFX_DATA     W/R packed 4 pixels at GFX_ADDR,
+--                       auto-increment; accesses while clear is
+--                       busy are ignored (no auto-increment,
+--                       reads return 0) -- poll clear-busy
+--   0x7FD3 GFX_PAL_IDX  R/W palette index 0..15
+--   0x7FD4 GFX_PAL_DATA W RGB444 (bits 11:8 R, 7:4 G, 3:0 B),
+--                       index auto-increments; R current entry.
+--                       Default palette is the VGA 16 colours
+--                       as RGB444; nibbles expand by replication
+--                       (A -> AA), matching the text palette.
+--   0x7FD5 GFX_SCROLL_X R/W modulo 224
+--   0x7FD6 GFX_SCROLL_Y R/W modulo 160
+--   0x7FD7 GFX_FRAME    R 16-bit frame counter, increments at
+--                       each frame start; W clears (a clear in
+--                       the same cycle as a frame start wins)
+-- Text mode is untouched when enable=0; the bitmap mux sits in
+-- the pixel pipeline before the TMDS encoders, and HDMI audio
+-- data islands are unaffected. DBG_RGB exposes the registered
+-- pixel colour aligned with DE, for testbenches.
+--
 -- HDMI audio (18 Dec 2026): f00_hdmi_audio inserts data islands
 -- (audio sample packets, ACR, AVI/Audio InfoFrames) into
 -- horizontal blanking and video preamble/guard bands before
@@ -206,7 +243,42 @@ entity f00_video_text is
         AUDIO_R   : in  std_logic_vector(15 downto 0) :=
             (others => '0');
         AUDIO_VALID : in std_logic := '0';
-        AUDIO_OVERFLOW : out std_logic
+        AUDIO_OVERFLOW : out std_logic;
+        -- bitmap mode CPU/MMIO side (pulses, decoded by wrapper;
+        -- defaults keep text-only instantiations working)
+        GFX_CTRL_WE     : in  std_logic := '0';
+        GFX_CTRL_WDATA  : in  std_logic_vector(15 downto 0) :=
+            (others => '0');
+        GFX_CTRL_RDATA  : out std_logic_vector(15 downto 0);
+        GFX_ADDR_WE     : in  std_logic := '0';
+        GFX_ADDR_WDATA  : in  std_logic_vector(15 downto 0) :=
+            (others => '0');
+        GFX_ADDR_RDATA  : out std_logic_vector(15 downto 0);
+        GFX_DATA_WE     : in  std_logic := '0';
+        GFX_DATA_WDATA  : in  std_logic_vector(15 downto 0) :=
+            (others => '0');
+        GFX_DATA_RE     : in  std_logic := '0';
+        GFX_DATA_RDATA  : out std_logic_vector(15 downto 0);
+        GFX_PAL_IDX_WE  : in  std_logic := '0';
+        GFX_PAL_IDX_WDATA : in std_logic_vector(15 downto 0) :=
+            (others => '0');
+        GFX_PAL_IDX_RDATA : out std_logic_vector(15 downto 0);
+        GFX_PAL_DATA_WE : in  std_logic := '0';
+        GFX_PAL_DATA_WDATA : in std_logic_vector(15 downto 0) :=
+            (others => '0');
+        GFX_PAL_DATA_RDATA : out std_logic_vector(15 downto 0);
+        GFX_SCROLL_X_WE : in  std_logic := '0';
+        GFX_SCROLL_X_WDATA : in std_logic_vector(15 downto 0) :=
+            (others => '0');
+        GFX_SCROLL_X_RDATA : out std_logic_vector(15 downto 0);
+        GFX_SCROLL_Y_WE : in  std_logic := '0';
+        GFX_SCROLL_Y_WDATA : in std_logic_vector(15 downto 0) :=
+            (others => '0');
+        GFX_SCROLL_Y_RDATA : out std_logic_vector(15 downto 0);
+        GFX_FRAME_WE    : in  std_logic := '0';
+        GFX_FRAME_RDATA : out std_logic_vector(15 downto 0);
+        -- registered pixel colour, aligned with DE (test/debug)
+        DBG_RGB         : out std_logic_vector(23 downto 0)
     );
 end entity f00_video_text;
 
@@ -549,6 +621,98 @@ architecture rtl of f00_video_text is
     signal enc_r_out, enc_g_out, enc_b_out :
         std_logic_vector(9 downto 0);
     signal ctrl_r, ctrl_g : std_logic_vector(1 downto 0);
+
+    ------------------------------------------------------------------
+    -- Bitmap mode: 224x160x4bpp framebuffer, palette, scroll.
+    -- Port A of the framebuffer RAM is the scanout read; port B
+    -- is the CPU read/write port, borrowed by the clear FSM.
+    -- The CPU read address is presented continuously, so the
+    -- synchronous port-B read data is valid well before the CPU
+    -- samples it at the end of LOAD3; GFX_DATA_RE (asserted in
+    -- LOAD3 by the wrapper) then auto-increments the address.
+    ------------------------------------------------------------------
+    constant BMP_W      : natural := 224;
+    constant BMP_H      : natural := 160;
+    constant BMP_WORDS  : natural := 8960;  -- 224*160/4
+    constant BMP_ROW_W  : natural := 56;    -- words per row
+    constant BMP_X_OFF  : natural := 24;    -- (720-672)/2
+
+    type palette444_t is array (0 to 15)
+        of std_logic_vector(11 downto 0);
+    constant PALETTE_DEFAULT : palette444_t := (
+        x"000", x"00A", x"0A0", x"0AA",
+        x"A00", x"A0A", x"A50", x"AAA",
+        x"555", x"55F", x"5F5", x"5FF",
+        x"F55", x"F5F", x"FF5", x"FFF");
+
+    function expand444(c : std_logic_vector(11 downto 0))
+        return std_logic_vector is  -- RGB444 -> RGB888
+    begin
+        return c(11 downto 8) & c(11 downto 8) &
+               c(7 downto 4) & c(7 downto 4) &
+               c(3 downto 0) & c(3 downto 0);
+    end function;
+
+    -- v modulo m for a 16-bit v, by shift-and-subtract: small
+    -- and divider-free, used on register writes only.
+    function mod_const(v : std_logic_vector(15 downto 0);
+                       m : natural) return natural is
+        variable r : natural := 0;
+    begin
+        for i in 15 downto 0 loop
+            r := r * 2;
+            if v(i) = '1' then
+                r := r + 1;
+            end if;
+            if r >= m then
+                r := r - m;
+            end if;
+        end loop;
+        return r;
+    end function;
+
+    type fb_ram_t is array (0 to BMP_WORDS - 1)
+        of std_logic_vector(15 downto 0);
+    signal fb_ram : fb_ram_t := (others => (others => '0'));
+    signal fb_a_addr : natural range 0 to BMP_WORDS - 1 := 0;
+    signal fb_a_data : std_logic_vector(15 downto 0) :=
+        (others => '0');
+    signal fb_b_addr : natural range 0 to BMP_WORDS - 1 := 0;
+    signal fb_b_wdata : std_logic_vector(15 downto 0) :=
+        (others => '0');
+    signal fb_b_we : std_logic := '0';
+    signal fb_b_data : std_logic_vector(15 downto 0) :=
+        (others => '0');
+
+    signal gfx_enable_r : std_logic := '0';
+    signal gfx_addr_r : natural range 0 to BMP_WORDS - 1 := 0;
+    signal gfx_pal_idx_r : natural range 0 to 15 := 0;
+    signal gfx_palette_r : palette444_t := PALETTE_DEFAULT;
+    signal gfx_scroll_x_r : natural range 0 to BMP_W - 1 := 0;
+    signal gfx_scroll_y_r : natural range 0 to BMP_H - 1 := 0;
+    signal gfx_frame_r : unsigned(15 downto 0) := (others => '0');
+    signal gfx_clear_busy_r : std_logic := '0';
+    signal gfx_clear_addr_r : natural range 0 to BMP_WORDS - 1 := 0;
+
+    -- scanout position counters for the current fetch pixel
+    -- (hcnt, vcnt): bitmap column/row and the x3 sub-pixel phase
+    signal bmp_col : natural range 0 to BMP_W - 1 := 0;
+    signal bmp_row : natural range 0 to BMP_H - 1 := 0;
+    signal bmp_subx : natural range 0 to 2 := 0;
+    signal bmp_suby : natural range 0 to 2 := 0;
+    signal bmp_sx : natural range 0 to BMP_W - 1 := 0;
+    signal bmp_sy : natural range 0 to BMP_H - 1 := 0;
+    signal bmp_in : std_logic := '0';
+
+    -- bitmap pipeline, aligned with the text pipeline stages
+    signal p1_bmp_nibble : natural range 0 to 3 := 0;
+    signal p1_in_bmp : std_logic := '0';
+    signal p1_bmp_en : std_logic := '0';
+    signal p2_bmp_word : std_logic_vector(15 downto 0) :=
+        (others => '0');
+    signal p2_bmp_nibble : natural range 0 to 3 := 0;
+    signal p2_in_bmp : std_logic := '0';
+    signal p2_bmp_en : std_logic := '0';
 begin
     CURSOR_RDATA <= std_logic_vector(to_unsigned(cursor_r, 16));
     ATTR_RDATA <= attr_r;
@@ -558,6 +722,55 @@ begin
     HSYNC <= hsync_r;
     VSYNC <= vsync_r;
     FRAME <= '1' when hcnt = 0 and vcnt = 0 else '0';
+    DBG_RGB <= rgb;
+
+    -- bitmap register readback
+    GFX_CTRL_RDATA <= x"000" & "00" & gfx_clear_busy_r &
+                      gfx_enable_r;
+    GFX_ADDR_RDATA <= std_logic_vector(
+        to_unsigned(gfx_addr_r, 16));
+    GFX_DATA_RDATA <= fb_b_data when gfx_clear_busy_r = '0'
+                      else (others => '0');
+    GFX_PAL_IDX_RDATA <= std_logic_vector(
+        to_unsigned(gfx_pal_idx_r, 16));
+    GFX_PAL_DATA_RDATA <= x"0" & gfx_palette_r(gfx_pal_idx_r);
+    GFX_SCROLL_X_RDATA <= std_logic_vector(
+        to_unsigned(gfx_scroll_x_r, 16));
+    GFX_SCROLL_Y_RDATA <= std_logic_vector(
+        to_unsigned(gfx_scroll_y_r, 16));
+    GFX_FRAME_RDATA <= std_logic_vector(gfx_frame_r);
+
+    -- framebuffer port B: CPU access, borrowed by clear FSM
+    fb_b_addr <= gfx_clear_addr_r when gfx_clear_busy_r = '1'
+                 else gfx_addr_r;
+    fb_b_wdata <= (others => '0') when gfx_clear_busy_r = '1'
+                  else GFX_DATA_WDATA;
+    fb_b_we <= RESET_N and (gfx_clear_busy_r or GFX_DATA_WE);
+
+    -- scanout fetch address: scrolled column/row with wrap
+    process(hcnt, vcnt, bmp_col, bmp_row,
+            gfx_scroll_x_r, gfx_scroll_y_r)
+        variable sx : natural range 0 to 2 * BMP_W - 2;
+        variable sy : natural range 0 to 2 * BMP_H - 2;
+    begin
+        sx := bmp_col + gfx_scroll_x_r;
+        if sx >= BMP_W then
+            sx := sx - BMP_W;
+        end if;
+        sy := bmp_row + gfx_scroll_y_r;
+        if sy >= BMP_H then
+            sy := sy - BMP_H;
+        end if;
+        bmp_sx <= sx;
+        bmp_sy <= sy;
+        fb_a_addr <= sy * BMP_ROW_W + sx / 4;
+        if hcnt >= BMP_X_OFF and hcnt < BMP_X_OFF + 3 * BMP_W and
+           vcnt < V_ACTIVE then
+            bmp_in <= '1';
+        else
+            bmp_in <= '0';
+        end if;
+    end process;
 
     -- RAM addresses are combinational from counters/FSM state so
     -- the synchronous RAM read data aligns with the registered
@@ -683,6 +896,109 @@ begin
                 queue_ram(to_integer(q_tail)) <= entry_c;
             end if;
             q_rdata <= queue_ram(to_integer(q_head));
+            -- framebuffer: port A scanout read, port B CPU /
+            -- clear read-write (read-old on a same-address
+            -- write; the address auto-increments after a data
+            -- write, so readback goes via a fresh GFX_ADDR)
+            fb_a_data <= fb_ram(fb_a_addr);
+            if fb_b_we = '1' then
+                fb_ram(fb_b_addr) <= fb_b_wdata;
+            end if;
+            fb_b_data <= fb_ram(fb_b_addr);
+        end if;
+    end process;
+
+    ------------------------------------------------------------------
+    -- Bitmap registers + clear FSM. Simultaneous writes to
+    -- different registers cannot happen through the MMIO decode
+    -- (one register per CPU access); where the order below
+    -- matters it is noted.
+    ------------------------------------------------------------------
+    process(CLK, RESET_N)
+    begin
+        if RESET_N = '0' then
+            gfx_enable_r <= '0';
+            gfx_addr_r <= 0;
+            gfx_pal_idx_r <= 0;
+            gfx_palette_r <= PALETTE_DEFAULT;
+            gfx_scroll_x_r <= 0;
+            gfx_scroll_y_r <= 0;
+            gfx_frame_r <= (others => '0');
+            gfx_clear_busy_r <= '0';
+            gfx_clear_addr_r <= 0;
+        elsif rising_edge(CLK) then
+            -- frame counter: increments on the transition into
+            -- (0,0); an explicit clear in the same cycle wins
+            if GFX_FRAME_WE = '1' then
+                gfx_frame_r <= (others => '0');
+            elsif hcnt = H_TOTAL - 1 and vcnt = V_TOTAL - 1 then
+                gfx_frame_r <= gfx_frame_r + 1;
+            end if;
+
+            -- clear FSM: one word per clock, 8960 clocks; the
+            -- write itself is via framebuffer port B above
+            if gfx_clear_busy_r = '1' then
+                if gfx_clear_addr_r = BMP_WORDS - 1 then
+                    gfx_clear_busy_r <= '0';
+                    gfx_clear_addr_r <= 0;
+                else
+                    gfx_clear_addr_r <= gfx_clear_addr_r + 1;
+                end if;
+            end if;
+
+            if GFX_CTRL_WE = '1' then
+                gfx_enable_r <= GFX_CTRL_WDATA(0);
+                if GFX_CTRL_WDATA(2) = '1' then
+                    gfx_scroll_x_r <= 0;
+                    gfx_scroll_y_r <= 0;
+                end if;
+                if GFX_CTRL_WDATA(1) = '1' and
+                   gfx_clear_busy_r = '0' then
+                    gfx_clear_busy_r <= '1';
+                    gfx_clear_addr_r <= 0;
+                end if;
+            end if;
+
+            -- data access auto-increment (ignored while clear
+            -- is busy); an explicit address write wins over it
+            if (GFX_DATA_WE = '1' or GFX_DATA_RE = '1') and
+               gfx_clear_busy_r = '0' then
+                if gfx_addr_r = BMP_WORDS - 1 then
+                    gfx_addr_r <= 0;
+                else
+                    gfx_addr_r <= gfx_addr_r + 1;
+                end if;
+            end if;
+            if GFX_ADDR_WE = '1' then
+                gfx_addr_r <= mod_const(GFX_ADDR_WDATA,
+                                        BMP_WORDS);
+            end if;
+
+            -- palette write auto-increments the index; an
+            -- explicit index write wins over it
+            if GFX_PAL_DATA_WE = '1' then
+                gfx_palette_r(gfx_pal_idx_r) <=
+                    GFX_PAL_DATA_WDATA(11 downto 0);
+                if gfx_pal_idx_r = 15 then
+                    gfx_pal_idx_r <= 0;
+                else
+                    gfx_pal_idx_r <= gfx_pal_idx_r + 1;
+                end if;
+            end if;
+            if GFX_PAL_IDX_WE = '1' then
+                gfx_pal_idx_r <= to_integer(unsigned(
+                    GFX_PAL_IDX_WDATA(3 downto 0)));
+            end if;
+
+            -- explicit scroll writes win over reset-scroll
+            if GFX_SCROLL_X_WE = '1' then
+                gfx_scroll_x_r <= mod_const(
+                    GFX_SCROLL_X_WDATA, BMP_W);
+            end if;
+            if GFX_SCROLL_Y_WE = '1' then
+                gfx_scroll_y_r <= mod_const(
+                    GFX_SCROLL_Y_WDATA, BMP_H);
+            end if;
         end if;
     end process;
 
@@ -829,6 +1145,7 @@ begin
         variable cell : std_logic_vector(15 downto 0);
         variable fg, bg : std_logic_vector(23 downto 0);
         variable pixel_on : std_logic;
+        variable bmp_idx : std_logic_vector(3 downto 0);
     begin
         if RESET_N = '0' then
             hcnt <= 0;
@@ -838,6 +1155,14 @@ begin
             p1_hsync <= '1'; p2_hsync <= '1'; hsync_r <= '1';
             p1_vsync <= '1'; p2_vsync <= '1'; vsync_r <= '1';
             rgb <= (others => '0');
+            bmp_col <= 0;
+            bmp_row <= 0;
+            bmp_subx <= 0;
+            bmp_suby <= 0;
+            p1_in_bmp <= '0';
+            p1_bmp_en <= '0';
+            p2_in_bmp <= '0';
+            p2_bmp_en <= '0';
             dbg_pending <= '0';
             DBG_DATA <= (others => '0');
         elsif rising_edge(CLK) then
@@ -852,6 +1177,35 @@ begin
                 end if;
             else
                 hcnt <= hcnt + 1;
+            end if;
+
+            -- bitmap column/row counters advance to the next
+            -- fetch pixel (x3 scaling: one bitmap pixel per
+            -- three screen pixels / lines)
+            if hcnt = BMP_X_OFF - 1 then
+                bmp_col <= 0;
+                bmp_subx <= 0;
+            elsif hcnt >= BMP_X_OFF and
+                  hcnt < BMP_X_OFF + 3 * BMP_W - 1 then
+                if bmp_subx = 2 then
+                    bmp_subx <= 0;
+                    bmp_col <= bmp_col + 1;
+                else
+                    bmp_subx <= bmp_subx + 1;
+                end if;
+            end if;
+            if hcnt = H_TOTAL - 1 then
+                if vcnt = V_TOTAL - 1 then
+                    bmp_row <= 0;
+                    bmp_suby <= 0;
+                elsif vcnt < V_ACTIVE - 1 then
+                    if bmp_suby = 2 then
+                        bmp_suby <= 0;
+                        bmp_row <= bmp_row + 1;
+                    else
+                        bmp_suby <= bmp_suby + 1;
+                    end if;
+                end if;
             end if;
 
             -- stage 0: fetch address for pixel (hcnt, vcnt)
@@ -871,6 +1225,9 @@ begin
             end if;
             p1_h <= hcnt;
             p1_v <= vcnt;
+            p1_bmp_nibble <= bmp_sx mod 4;
+            p1_in_bmp <= bmp_in;
+            p1_bmp_en <= gfx_enable_r;
             p1_lane <= cell_idx mod 4;
             if in_text then
                 p1_charx <= (hcnt - X_OFF) mod 8;
@@ -922,6 +1279,10 @@ begin
             p2_de <= p1_de;
             p2_hsync <= p1_hsync;
             p2_vsync <= p1_vsync;
+            p2_bmp_word <= fb_a_data;
+            p2_bmp_nibble <= p1_bmp_nibble;
+            p2_in_bmp <= p1_in_bmp;
+            p2_bmp_en <= p1_bmp_en;
 
             -- stage 2: font byte arrived; compose pixel
             fg := palette(p2_attr(3 downto 0));
@@ -933,7 +1294,17 @@ begin
             if p2_cursor = '1' and p2_row >= 14 then
                 pixel_on := '1';  -- cursor underline
             end if;
-            if p2_in_text = '0' then
+            bmp_idx := p2_bmp_word(p2_bmp_nibble * 4 + 3 downto
+                                   p2_bmp_nibble * 4);
+            if p2_bmp_en = '1' then
+                if p2_in_bmp = '1' then
+                    rgb <= expand444(gfx_palette_r(
+                        to_integer(unsigned(bmp_idx))));
+                else
+                    -- side borders: palette colour 0
+                    rgb <= expand444(gfx_palette_r(0));
+                end if;
+            elsif p2_in_text = '0' then
                 rgb <= x"101018";  -- border
             elsif pixel_on = '1' then
                 rgb <= fg;

@@ -19,9 +19,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import f00fs                                    # noqa: E402
 from f00_golden import F00, assemble            # noqa: E402
 from f00_system import (                        # noqa: E402
-    BANK, CONSOLE, KB_DATA, KB_STATUS, SCR_ATTR, SCR_CTRL,
-    SCR_CURSOR, SD_CONTROL, SD_ERROR, SD_STATUS, UART, UART_STATUS,
-    F00System, text_to_scancodes)
+    BANK, CONSOLE, GFX_ADDR, GFX_CTRL, GFX_DATA, GFX_DEFAULT_PALETTE,
+    GFX_FB_WORDS, GFX_FRAME, GFX_PAL_DATA, GFX_PAL_IDX, GFX_SCROLL_X,
+    GFX_SCROLL_Y, GFX_STEPS_PER_FRAME, KB_DATA, KB_STATUS, SCR_ATTR,
+    SCR_CTRL, SCR_CURSOR, SD_CONTROL, SD_ERROR, SD_STATUS, UART,
+    UART_STATUS, F00System, text_to_scancodes)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -183,7 +185,9 @@ class Fat16Test(unittest.TestCase):
                                  'HEX.F00', 'GREP.F00', 'SORT.F00',
                                  'WC.F00', 'TERM.F00', 'CAL.F00',
                                  'RPN.F00', 'DISASM.F00', 'MUSIC.F00',
-                                 'README.TXT'])
+                                 'GALAXIAN.F00', 'PACMAN.F00',
+                                 'GRIDFIRE.F00', 'KIP.F00',
+                                 'JUNE.F00', 'README.TXT'])
         listed = [e['name'] for e in f00fs.list_files(self.img)]
         self.assertEqual(sorted(listed), sorted(names))
         for name in names[:-1]:
@@ -488,6 +492,164 @@ class GoldenRegressionTest(unittest.TestCase):
         self.assertIs(cpu.imem, cpu.dmem)
         self.assertEqual(cpu.dmem[0], 0x1234)
         self.assertEqual(cpu.imem[0x100], 0x5678)
+
+
+class BitmapTest(unittest.TestCase):
+    def test_ctrl_enable_clear_reset_scroll_readback(self):
+        with F00System() as s:
+            self.assertEqual(s.read(GFX_CTRL), 0)      # text mode
+            self.assertFalse(s.gfx_enabled)
+            s.write(GFX_DATA, 0xFFFF)                  # addr 0
+            s.write(GFX_SCROLL_X, 10)
+            s.write(GFX_SCROLL_Y, 20)
+            # Enable + clear + reset scroll in one write.
+            s.write(GFX_CTRL, 0b111)
+            self.assertTrue(s.gfx_enabled)
+            # bit0 enable, bit1 clear-busy always 0 (instant).
+            self.assertEqual(s.read(GFX_CTRL), 0b01)
+            self.assertEqual(s.gfx_fb, [0] * GFX_FB_WORDS)
+            self.assertEqual((s.read(GFX_SCROLL_X),
+                              s.read(GFX_SCROLL_Y)), (0, 0))
+            # Clear/reset without bit0 disables (literal contract).
+            s.write(GFX_CTRL, 0b110)
+            self.assertEqual(s.read(GFX_CTRL), 0)
+            # GFX writes do not land in RAM.
+            self.assertEqual(s.ram[GFX_CTRL], 0)
+            self.assertEqual(s.ram[GFX_DATA], 0)
+
+    def test_write_read_pixels_packing_and_addr_wrap(self):
+        with F00System() as s:
+            self.assertEqual(GFX_FB_WORDS, 8960)
+            self.assertEqual(len(s.gfx_fb), 8960)
+            s.write(GFX_ADDR, 0)
+            s.write(GFX_DATA, 0x3210)   # nibble0 leftmost: 0,1,2,3
+            s.write(GFX_DATA, 0x7654)
+            self.assertEqual(s.read(GFX_ADDR), 2)   # auto-inc
+            self.assertEqual([s.gfx_pixel(x, 0) for x in range(8)],
+                             [0, 1, 2, 3, 4, 5, 6, 7])
+            # Read back through DATA, auto-incrementing.
+            s.write(GFX_ADDR, 0)
+            self.assertEqual(s.read(GFX_DATA), 0x3210)
+            self.assertEqual(s.read(GFX_DATA), 0x7654)
+            self.assertEqual(s.read(GFX_ADDR), 2)
+            # Last word = bottom-right 4 pixels; addr wraps to 0.
+            s.write(GFX_ADDR, 8959)
+            s.write(GFX_DATA, 0xF000)
+            self.assertEqual(s.read(GFX_ADDR), 0)
+            self.assertEqual(s.gfx_pixel(223, 159), 0xF)
+            self.assertEqual(s.gfx_pixel(220, 159), 0)
+            # Out-of-range address write wraps modulo 8960.
+            s.write(GFX_ADDR, 8960 + 5)
+            self.assertEqual(s.read(GFX_ADDR), 5)
+            with self.assertRaises(ValueError):
+                s.gfx_pixel(224, 0)
+
+    def test_palette_default_write_readback_autoinc(self):
+        with F00System() as s:
+            self.assertEqual(s.gfx_palette,
+                             list(GFX_DEFAULT_PALETTE))
+            # VGA defaults expanded: brown, bright white, blue.
+            s.write(GFX_ADDR, 0)
+            s.write(GFX_DATA, 0xF610)
+            self.assertEqual(s.gfx_rgb(0, 0), (0, 0, 0))
+            self.assertEqual(s.gfx_rgb(1, 0), (0, 0, 170))
+            self.assertEqual(s.gfx_rgb(2, 0), (170, 85, 0))
+            self.assertEqual(s.gfx_rgb(3, 0), (255, 255, 255))
+            # Write two entries; index auto-increments on write.
+            s.write(GFX_PAL_IDX, 1)
+            s.write(GFX_PAL_DATA, 0x123)
+            self.assertEqual(s.read(GFX_PAL_IDX), 2)
+            s.write(GFX_PAL_DATA, 0x1ABC)      # masked to RGB444
+            self.assertEqual(s.gfx_palette[1], 0x123)
+            self.assertEqual(s.gfx_palette[2], 0xABC)
+            self.assertEqual(s.gfx_rgb(1, 0), (17, 34, 51))
+            # Read does not auto-increment; index wraps mod 16.
+            s.write(GFX_PAL_IDX, 15)
+            self.assertEqual(s.read(GFX_PAL_DATA), 0xFFF)
+            self.assertEqual(s.read(GFX_PAL_IDX), 15)
+            s.write(GFX_PAL_DATA, 0x000)
+            self.assertEqual(s.read(GFX_PAL_IDX), 0)
+            s.write(GFX_PAL_IDX, 0x1F)
+            self.assertEqual(s.read(GFX_PAL_IDX), 15)
+
+    def test_scroll_wrap(self):
+        with F00System() as s:
+            # Distinct pixels at (0,0) and the far corner.
+            s.write(GFX_ADDR, 0)
+            s.write(GFX_DATA, 0x0001)          # (0,0) = 1
+            s.write(GFX_ADDR, 8959)
+            s.write(GFX_DATA, 0x2000)          # (223,159) = 2
+            s.write(GFX_SCROLL_X, 223)
+            s.write(GFX_SCROLL_Y, 159)
+            self.assertEqual(s.gfx_pixel(0, 0), 2)   # wrapped corner
+            self.assertEqual(s.gfx_pixel(1, 1), 1)   # wraps to (0,0)
+            # Scroll writes are taken modulo the dimension.
+            s.write(GFX_SCROLL_X, 224 + 223)
+            s.write(GFX_SCROLL_Y, 160 + 159)
+            self.assertEqual((s.read(GFX_SCROLL_X),
+                              s.read(GFX_SCROLL_Y)), (223, 159))
+            # Reset-scroll bit, keeping bitmap enabled.
+            s.write(GFX_CTRL, 0b101)
+            self.assertEqual((s.gfx_scroll_x, s.gfx_scroll_y), (0, 0))
+            self.assertEqual(s.gfx_pixel(0, 0), 1)
+
+    def test_frame_advances_with_steps_and_clears(self):
+        with F00System() as s:
+            self.assertEqual(s.read(GFX_FRAME), 0)
+            # Host-side reads alone do not advance it; executed
+            # steps do, every GFX_STEPS_PER_FRAME (60 Hz at the
+            # assumed 3M instructions/second).
+            # Two-instruction loop (a bare self-jump is halt).
+            s.load_source('LOOP: LOADIMM R1,1\nJUMPRIMM LOOP\n')
+            s.run(max_steps=GFX_STEPS_PER_FRAME - 1)
+            self.assertEqual(s.read(GFX_FRAME), 0)
+            s.run(max_steps=1)
+            self.assertEqual(s.read(GFX_FRAME), 1)
+            s.write(GFX_FRAME, 0)              # W clears
+            self.assertEqual(s.read(GFX_FRAME), 0)
+            s.run(max_steps=GFX_STEPS_PER_FRAME)
+            self.assertEqual(s.read(GFX_FRAME), 1)
+
+    def test_assembled_program_vsync_poll_terminates(self):
+        # The gfx_vsync shape: enable bitmap, wait for the frame
+        # counter to change, read CTRL back.  Also proves CPU
+        # LOAD/STORE reach 0x7FD0-0x7FD7 (not RAM).
+        src = """
+        LOADIMM R1,0x7FD0
+        LOADIMM R2,7
+        STORE R2,R1
+        LOADIMM R1,0x7FD7
+        LOAD R1,R2
+WAIT:   LOAD R1,R3
+        SUB R2,R3
+        JUMPRIMMZ WAIT
+        LOADIMM R1,0x7FD0
+        LOAD R1,R4
+HALT:   JUMPRIMM HALT
+"""
+        with F00System() as s:
+            s.load_source(src)
+            result = s.run(max_steps=GFX_STEPS_PER_FRAME * 3)
+            self.assertEqual(result.reason, 'halt')
+            self.assertTrue(s.gfx_enabled)
+            self.assertEqual(s.regs[4], 1)     # CTRL readback
+            self.assertNotEqual(s.regs[2], s.regs[3])
+
+    def test_dump_ppm(self):
+        with F00System() as s:
+            s.write(GFX_ADDR, 0)
+            s.write(GFX_DATA, 0x000F)          # (0,0) white
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, 'gfx.ppm')
+                self.assertEqual(s.gfx_dump_ppm(path), path)
+                with open(path, 'rb') as f:
+                    data = f.read()
+            header = b'P6\n224 160\n255\n'
+            self.assertTrue(data.startswith(header))
+            self.assertEqual(len(data),
+                             len(header) + 224 * 160 * 3)
+            self.assertEqual(data[len(header):len(header) + 3],
+                             b'\xff\xff\xff')
 
 
 class AySoundTest(unittest.TestCase):

@@ -28,9 +28,9 @@ entity f00_sd_image_model is
 end entity f00_sd_image_model;
 
 architecture behavioral of f00_sd_image_model is
-    -- writable store for LBAs 0..639 (image highest LBA 561
-    -- with the full program library incl. MUSIC)
-    type store_t is array (0 to 639) of f00_sector_t;
+    -- writable store for LBAs 0..703 (image highest LBA 675
+    -- with the full program library incl. KIP/JUNE)
+    type store_t is array (0 to 703) of f00_sector_t;
     function init_store(mode_v : natural) return store_t is
         variable s : store_t := (others => (others => x"00"));
     begin
@@ -134,7 +134,7 @@ begin
                         wr_idx   := 0;
                     end if;
                 elsif wr_state = 2 then
-                    if wr_lba < 256 then
+                    if wr_lba <= 703 then
                         store(wr_lba)(wr_idx) := b;
                     end if;
                     wr_idx := wr_idx + 1;
@@ -220,7 +220,7 @@ begin
                                 resp(3) := x"FF";
                                 resp(4) := x"FE";
                                 for i in 0 to 511 loop
-                                    if lba < 256 then
+                                    if lba <= 703 then
                                         resp(5 + i) := store(lba)(i);
                                     else
                                         resp(5 + i) := x"00";

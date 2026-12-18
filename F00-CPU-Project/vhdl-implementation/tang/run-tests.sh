@@ -2,6 +2,8 @@
 # f00 Tang Nano 9K package tests (GHDL, --std=08):
 #   f00_video_tb  TMDS encoder, putc/scroll/clear, 720x480 timing
 #   f00_ps2_tb    PS/2 frames, UK translation, overflow/clear
+#   f00_boot_tb   boot ROM DOS.SYS load from modelled SD image
+#                 (banner/prompt/DIR), no-DOS.SYS, bad BPB
 #   f00_tang_tb   SoC DOS boot ROM (NO DOS, no card), PSRAM
 #                 banks, KB_DATA, CONSOLE getc, board-top smoke
 # plus the existing SoC testbenches and ISM directed test, to
@@ -22,12 +24,14 @@ V="$OLDPWD"
     "$V/soc/f00_sd_card.vhd" "$V/soc/f00_soc.vhd" \
     "$V/tang/f00_video_text.vhd" "$V/tang/f00_ps2_kbd.vhd" \
     "$V/tang/f00_psram.vhd" "$V/tang/f00_boot_init.vhd" \
+    "$V/tang/f00_boot_image_pkg.vhd" \
     "$V/tang/f00_tang_top.vhd" \
     "$V/tang/f00_video_tb.vhd" "$V/tang/f00_ps2_tb.vhd" \
+    "$V/tang/f00_boot_tb.vhd" \
     "$V/tang/f00_tang_tb.vhd" \
     "$V/soc/f00_spi_uart_tb.vhd" "$V/soc/f00_sd_card_tb.vhd" \
     "$V/soc/f00_soc_tb.vhd" "$V/ism_directed_tb.vhd"
-for tb in f00_video_tb f00_ps2_tb f00_tang_tb \
+for tb in f00_video_tb f00_ps2_tb f00_boot_tb f00_tang_tb \
           f00_spi_uart_tb f00_sd_card_tb f00_soc_tb \
           ism_directed_tb; do
     echo "== $tb"

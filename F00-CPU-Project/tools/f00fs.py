@@ -61,8 +61,7 @@ ENTRY_ADDR = 0x2000
 DATA_ADDR = 0x3000
 PROGRAMS = ('hangman', 'guess', 'wumpus', 'quiz', 'banner', 'monitor',
             'edit', 'vi', 'calc', 'wordpro', 'basic', 'forth', 'advent', 'trek', 'robots', 'snake', 'blocks', 'hex', 'grep', 'sort', 'wc', 'term',
-            'cal', 'rpn', 'disasm', 'music', 'galaxian', 'pacman',
-            'gridfire')
+            'cal', 'rpn', 'disasm', 'music')
 
 _NAME_RE = re.compile(r"^[A-Z0-9$%'\-_@~`!(){}^#&]{1,8}"
                       r"(\.[A-Z0-9$%'\-_@~`!(){}^#&]{1,3})?$")
@@ -567,9 +566,10 @@ def make_boot_image(image_path, size_bytes=DEFAULT_SIZE):
     """Create a bootable DOS disk image: mkfs + program library +
     DOS.SYS.  Returns installed file names."""
     mkfs(image_path, size_bytes)
-    names = install_programs(image_path)
+    # DOS.SYS first: low clusters + first root entry, so the
+    # boot ROM finds and loads it with the fewest SD reads
     add_file(image_path, 'DOS.SYS', build_dos_sys())
-    names.append('DOS.SYS')
+    names = ['DOS.SYS'] + install_programs(image_path)
     return names
 
 

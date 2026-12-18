@@ -150,7 +150,10 @@ entity f00_tang_soc is
         SD_RUN_DIV  : natural := 2;
         BOOT_ENABLE : boolean := true;
         PSRAM_GOWIN_IP : boolean := false;
-        PSRAM_BEHAV_WORDS : natural := 8192
+        PSRAM_BEHAV_WORDS : natural := 8192;
+        -- false stubs video/AY/HDMI-audio (boot testbench:
+        -- GHDL simulation speed; hardware always true)
+        VIDEO_ENABLE : boolean := true
     );
     port (
         CLK         : in  std_logic;
@@ -405,6 +408,7 @@ begin
     kb_clear      <= mmio_we when mmio_reg = "1100" else '0';
 
     ----------------------------------------------------------------
+    gen_video : if VIDEO_ENABLE generate
     video : entity work.f00_video_text
         port map (
             CLK => CLK, RESET_N => RESET_N,
@@ -439,6 +443,26 @@ begin
             PWM_OUT => open,
             DBG_TONE => open, DBG_NOISE => open,
             DBG_ENV => open);
+    end generate gen_video;
+
+    gen_no_video : if not VIDEO_ENABLE generate
+        TMDS_R <= (others => '0');
+        TMDS_G <= (others => '0');
+        TMDS_B <= (others => '0');
+        VIDEO_HSYNC <= '1';
+        VIDEO_VSYNC <= '1';
+        VIDEO_DE <= '0';
+        vid_cursor <= (others => '0');
+        vid_attr <= x"07";
+        vid_busy <= '0';
+        vid_overflow <= '0';
+        DBG_CELL_DATA <= (others => '0');
+        ay_rdata <= x"00";
+        ay_sample_l <= (others => '0');
+        ay_sample_r <= (others => '0');
+        ay_sample_valid <= '0';
+        ay_overflow <= '0';
+    end generate gen_no_video;
 
     kbd : entity work.f00_ps2_kbd
         port map (

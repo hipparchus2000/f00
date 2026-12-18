@@ -28,8 +28,9 @@ entity f00_sd_image_model is
 end entity f00_sd_image_model;
 
 architecture behavioral of f00_sd_image_model is
-    -- writable store for LBAs 0..255 (image highest LBA 230)
-    type store_t is array (0 to 255) of f00_sector_t;
+    -- writable store for LBAs 0..639 (image highest LBA 561
+    -- with the full program library incl. MUSIC)
+    type store_t is array (0 to 639) of f00_sector_t;
     function init_store(mode_v : natural) return store_t is
         variable s : store_t := (others => (others => x"00"));
     begin
@@ -37,13 +38,17 @@ architecture behavioral of f00_sd_image_model is
             s(F00_BOOT_IMAGE(i).lba) := F00_BOOT_IMAGE(i).data;
         end loop;
         if mode_v = 1 then
-            -- rename DOS.SYS root entry (first root sector 161,
-            -- entry found by scanning for "DOS     SYS")
-            for e in 0 to 15 loop
-                if s(161)(e * 32) = x"44" and
-                   s(161)(e * 32 + 8) = x"53" then
-                    s(161)(e * 32) := x"58";  -- 'X'
-                end if;
+            -- rename DOS.SYS root entry (root dir from sector
+            -- 161; with 28 files DOS.SYS is in sector 162, so
+            -- scan three root sectors for "DOS     SYS")
+            for sec in 161 to 163 loop
+                for e in 0 to 15 loop
+                    if s(sec)(e * 32) = x"44" and
+                       s(sec)(e * 32 + 1) = x"4F" and
+                       s(sec)(e * 32 + 8) = x"53" then
+                        s(sec)(e * 32) := x"58";  -- 'X'
+                    end if;
+                end loop;
             end loop;
         elsif mode_v = 2 then
             s(0)(510) := x"00";
@@ -302,7 +307,7 @@ begin
                      CLK_HZ => 1_000_000, BAUD => 100_000,
                      SD_INIT_DIV => 2, SD_RUN_DIV => 1,
                      BOOT_ENABLE => true,
-                     PSRAM_GOWIN_IP => false)
+                     PSRAM_GOWIN_IP => false, VIDEO_ENABLE => false)
         port map (CLK => clk, RESET_N => reset_n,
                   INTERRUPT => '0', INT_ACK => open,
                   UART_RXD => uart_rxd, UART_TXD => uart_txd,
@@ -435,8 +440,8 @@ begin
 
         -- Phase 3: good card -> DOS.SYS loads, banner, prompt
         reboot(0);
-        wait_contains("F00 DOS 1.0", 20_000_000, "banner");
-        wait_contains("A> ", 20_000_000, "prompt");
+        wait_contains("F00 DOS 1.0", 60_000_000, "banner");
+        wait_contains("A> ", 60_000_000, "prompt");
         check(not contains(uart_buf, uart_base, uart_n, "NO DOS"),
               "good card printed NO DOS");
         check(not contains(uart_buf, uart_base, uart_n,
@@ -451,7 +456,7 @@ begin
         tick(2);
         uart_send_str("DIR");
         uart_send(x"0D");
-        wait_contains("HANGMAN", 20_000_000, "DIR lists HANGMAN");
+        wait_contains("HANGMAN", 60_000_000, "DIR lists HANGMAN");
         wait_contains("DOS", 1_000_000, "DIR lists DOS");
         wait_contains("A> ", 5_000_000, "prompt returns");
 

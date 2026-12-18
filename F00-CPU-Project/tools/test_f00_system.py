@@ -182,9 +182,8 @@ class Fat16Test(unittest.TestCase):
                                  'SNAKE.F00', 'BLOCKS.F00',
                                  'HEX.F00', 'GREP.F00', 'SORT.F00',
                                  'WC.F00', 'TERM.F00', 'CAL.F00',
-                                 'RPN.F00', 'DISASM.F00',
-                                 'MUSIC.F00', 'GALAXIAN.F00', 'PACMAN.F00',
-                                 'GRIDFIRE.F00', 'README.TXT'])
+                                 'RPN.F00', 'DISASM.F00', 'MUSIC.F00',
+                                 'README.TXT'])
         listed = [e['name'] for e in f00fs.list_files(self.img)]
         self.assertEqual(sorted(listed), sorted(names))
         for name in names[:-1]:

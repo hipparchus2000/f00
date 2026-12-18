@@ -94,6 +94,7 @@ architecture rtl of f00_ay8910 is
 
     -- sigma-delta PWM accumulator
     signal pwm_acc : unsigned(8 downto 0) := (others => '0');
+    signal pwm_level : natural range 0 to 255 := 0;
 
     function vol_table(level : unsigned(3 downto 0))
         return natural is
@@ -296,12 +297,18 @@ begin
             ------------------------------------------------------
             -- 48 kHz sample output + DC blocker + PWM
             ------------------------------------------------------
-            amp_a := chan_amp(regs, 0, tone_phase(0), lfsr(0),
-                              env_level);
-            amp_b := chan_amp(regs, 1, tone_phase(1), lfsr(0),
-                              env_level);
-            amp_c := chan_amp(regs, 2, tone_phase(2), lfsr(0),
-                              env_level);
+            -- channel amps only needed at sample ticks and for
+            -- the PWM level (refreshed every 128 clocks, still
+            -- 211 kHz); gating keeps simulation/synthesis cheap
+            if sample_tick = '1' or div128 = 0 then
+                amp_a := chan_amp(regs, 0, tone_phase(0), lfsr(0),
+                                  env_level);
+                amp_b := chan_amp(regs, 1, tone_phase(1), lfsr(0),
+                                  env_level);
+                amp_c := chan_amp(regs, 2, tone_phase(2), lfsr(0),
+                                  env_level);
+                pwm_level <= (amp_a + amp_b + amp_c) / 3;
+            end if;
             if sample_tick = '1' then
                 sample_acc <= sample_acc + 48000 - 27000000;
                 -- ABC stereo, scale 0..382 -> about +/-16000
@@ -323,7 +330,7 @@ begin
             end if;
 
             -- sigma-delta PWM of the mono mix (every CLK)
-            pwm_in := (amp_a + amp_b + amp_c) / 3;  -- 0..255
+            pwm_in := pwm_level;  -- 0..255
             if to_integer(pwm_acc) + pwm_in >= 256 then
                 pwm_acc <= to_unsigned(
                     to_integer(pwm_acc) + pwm_in - 256, 9);

@@ -9,9 +9,11 @@ ROWS = 16
 cells = bytearray(1536)
 values = [0] * 96
 types = [0] * 96
-namebuf = bytearray(64)
-argbuf = bytearray(64)
-editbuf = bytearray(64)
+# 32-byte buffers: DOS filenames are short, and CALC sits at the
+# 4096-word data limit, so buffer size is bytecode room.
+namebuf = bytearray(32)
+argbuf = bytearray(32)
+editbuf = bytearray(32)
 filebuf = bytearray(1536)
 cur = 0
 hasname = 0
@@ -59,6 +61,7 @@ def skip_spaces():
 
 
 def eval_expr():
+    global parse_at
     v = eval_term()
     while True:
         skip_spaces()
@@ -195,7 +198,13 @@ def set_cell(idx, buf):
     off = cell_off(idx)
     i = 0
     while buf[i] != 0 and i < 15:
-        cells[off + i] = buf[i]
+        ch = buf[i]
+        # Formulas are case-insensitive (SuperCalc-style): a1 is A1,
+        # sum(...) is SUM(...).  Normalise to uppercase on entry.
+        # Text cells keep their case.
+        if buf[0] == 61 and ch >= 97 and ch <= 122:
+            ch = ch - 32
+        cells[off + i] = ch
         i = i + 1
     cells[off + i] = 0
     if i == 0:
@@ -300,7 +309,7 @@ def prompt(label, buf):
     cursor(0, 20)
     puts(label)
     attr(7)
-    return readline(buf, 60)
+    return readline(buf, 31)
 
 
 def save_file():
@@ -355,15 +364,17 @@ def load_file():
         idx = idx + 1
     at = 0
     while at < n:
-        if filebuf[at] >= 65 and filebuf[at] <= 90:
+        if (filebuf[at] >= 65 and filebuf[at] <= 90) or (filebuf[at] >= 97 and filebuf[at] <= 122):
             col = filebuf[at] - 65
+            if col >= 32:
+                col = col - 32
             at = at + 1
             row = parse_number(filebuf, at) - 1
             at = parse_at
             while filebuf[at] == 32:
                 at = at + 1
             i = 0
-            while at < n and filebuf[at] != 10 and i < 60:
+            while at < n and filebuf[at] != 10 and i < 31:
                 editbuf[i] = filebuf[at]
                 at = at + 1
                 i = i + 1
@@ -380,12 +391,12 @@ def load_file():
 
 def main():
     global cur, msg, hasname, modified
-    getargs(argbuf, 63)
+    getargs(argbuf, 31)
     i = 0
     while argbuf[i] == 32:
         i = i + 1
     j = 0
-    while argbuf[i] != 0 and argbuf[i] != 32 and j < 60:
+    while argbuf[i] != 0 and argbuf[i] != 32 and j < 31:
         namebuf[j] = argbuf[i]
         i = i + 1
         j = j + 1

@@ -188,6 +188,18 @@ class TestCalc(AppTest):
         self.assertIn(b'A1 10', data)
         self.assertIn(b'A3 =SUM(A1:A2)', data)
 
+    def test_lowercase_cell_refs(self):
+        # SuperCalc-style: a1 is A1, function names too.
+        self.type('CALC\n')
+        self.run_until('CALC')
+        self.type('\n40\n')             # A1 = 40, move to A2
+        self.type('\n=a1+5\n')          # A2 lowercase ref
+        self.run_until('45')
+        self.type('\n=sum(a1:a2)\n')    # A3 lowercase function + range
+        self.run_until('85')
+        self.ctrl('q')
+        self.run_to_prompt()
+
 
 
 class TestWordPro(AppTest):

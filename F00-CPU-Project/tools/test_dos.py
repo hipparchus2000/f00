@@ -85,6 +85,175 @@ class DosEndToEnd(unittest.TestCase):
         self.assertEqual(result.reason, 'halt')
         self.assertIn('BYE', self.screen())
 
+    def test_dos_api(self):
+        # A test program using the SYSCALL DOS API (R1=0xF001..):
+        # getargs, write/read/delete file on R:, getkey with
+        # Ctrl-O (15) and ArrowUp (256), exit with R1=0.
+        def packed(label, text, addr):
+            bs = list(text.encode()) + [0]
+            if len(bs) % 2:
+                bs.append(0)
+            words = [bs[i] | bs[i + 1] << 8
+                     for i in range(0, len(bs), 2)]
+            lines = [f'CODEORG {addr}', f'{label}: WORD {words[0]}']
+            lines += [f'        WORD {w}' for w in words[1:]]
+            return '\n'.join(lines), addr + len(words)
+
+        data, addr = ['DATAORG 4096'], 4096
+        for label, text in (('S_ARGS', 'ARGS:'), ('S_NAME', 'R:API.TXT'),
+                            ('S_DATA', 'HELLO API\n'), ('S_NL', '\n')):
+            chunk, addr = packed(label, text, addr)
+            data.append(chunk)
+        data.append(f'CODEORG {addr}\nARGBUF: WORD 0')
+        addr += 32
+        data.append(f'CODEORG {addr}\nBUF: WORD 0')
+        source = '\n'.join(data) + r'''
+CODEORG 0
+START:  LOADIMM R0,32767
+        LOADIMM R10,S_ARGS
+        LOADIMM R30,RET1
+        JUMPRIMM PRINTS
+RET1:   LOADIMM R1,0xF006
+        LOADIMM R2,ARGBUF
+        LOADIMM R3,32
+        SYSCALL
+        LOADIMM R10,ARGBUF
+        LOADIMM R30,RET2
+        JUMPRIMM PRINTS
+RET2:   LOADIMM R10,S_NL
+        LOADIMM R30,RET3
+        JUMPRIMM PRINTS
+RET3:   LOADIMM R1,0xF004
+        LOADIMM R2,S_NAME
+        LOADIMM R3,S_DATA
+        LOADIMM R4,10
+        SYSCALL
+        LOADIMM R10,87
+        STORE R10,R0
+        LOADIMM R10,48
+        ADD R1,R10
+        STORE R10,R0
+        LOADIMM R1,0xF003
+        LOADIMM R2,S_NAME
+        LOADIMM R3,BUF
+        LOADIMM R4,64
+        SYSCALL
+        LOADIMM R10,82
+        STORE R10,R0
+        LOADIMM R30,RET4
+        JUMPRIMM PRINTU
+RET4:   LOADIMM R10,BUF
+        LOADIMM R30,RET5
+        JUMPRIMM PRINTS
+RET5:   LOADIMM R1,0xF001
+        SYSCALL
+        LOADIMM R10,75
+        STORE R10,R0
+        LOADIMM R30,RET6
+        JUMPRIMM PRINTU
+RET6:   LOADIMM R1,0xF001
+        SYSCALL
+        LOADIMM R10,75
+        STORE R10,R0
+        LOADIMM R30,RET7
+        JUMPRIMM PRINTU
+RET7:   LOADIMM R1,0xF005
+        LOADIMM R2,S_NAME
+        SYSCALL
+        LOADIMM R10,68
+        STORE R10,R0
+        LOADIMM R10,48
+        ADD R1,R10
+        STORE R10,R0
+        LOADIMM R1,0xF003
+        LOADIMM R2,S_NAME
+        LOADIMM R3,BUF
+        LOADIMM R4,64
+        SYSCALL
+        LOADIMM R10,0xFFFF
+        SUB R1,R10
+        JUMPRIMMZ API_OK
+        LOADIMM R10,63
+        STORE R10,R0
+        JUMPRIMM HALT
+API_OK: LOADIMM R10,69
+        STORE R10,R0
+HALT:   JUMPRIMM HALT
+PRINTS: LOAD R10,R11
+        MOVE R11,R12
+        LOADIMM R26,255
+        AND R26,R12
+        LOADIMM R26,0
+        SUB R12,R26
+        JUMPRIMMZ PRINTS_DONE
+        STORE R12,R0
+        MOVE R11,R12
+        SHIFTR R12,R12
+        SHIFTR R12,R12
+        SHIFTR R12,R12
+        SHIFTR R12,R12
+        SHIFTR R12,R12
+        SHIFTR R12,R12
+        SHIFTR R12,R12
+        SHIFTR R12,R12
+        LOADIMM R26,0
+        SUB R12,R26
+        JUMPRIMMZ PRINTS_DONE
+        STORE R12,R0
+        LOADIMM R26,1
+        ADD R26,R10
+        JUMPRIMM PRINTS
+PRINTS_DONE:
+        JUMPABS R30
+PRINTU: MOVE R30,R28
+        MOVE R1,R20
+        LOADIMM R21,100
+        LOADIMM R30,PU_RET1
+        JUMPRIMM PU_DIGIT
+PU_RET1: LOADIMM R21,10
+        LOADIMM R30,PU_RET2
+        JUMPRIMM PU_DIGIT
+PU_RET2: LOADIMM R10,48
+        ADD R20,R10
+        STORE R10,R0
+        LOADIMM R10,10
+        STORE R10,R0
+        JUMPABS R28
+PU_DIGIT:
+        LOADIMM R22,0
+PU_SUB: MOVE R21,R26
+        SUB R20,R26
+        JUMPRIMMC PU_DONE
+        MOVE R26,R20
+        LOADIMM R26,1
+        ADD R26,R22
+        JUMPRIMM PU_SUB
+PU_DONE:
+        LOADIMM R26,0
+        SUB R22,R26
+        JUMPRIMMZ PU_SKIP
+        LOADIMM R10,48
+        ADD R22,R10
+        STORE R10,R0
+PU_SKIP:
+        JUMPABS R30
+'''
+        blob = f00fs.build_program(source)
+        f00fs.add_file(self.img, 'APITEST.F00', blob)
+        self.run_to_prompt()
+        self.sys.type_text('APITEST FOO BAR\n')
+        # Ctrl-O, then ArrowUp.
+        self.sys.inject_scancodes(
+            [0x14, 0x44, 0xF0, 0x44, 0xF0, 0x14,
+             0xE0, 0x75, 0xE0, 0xF0, 0x75])
+        self.run_to_prompt()
+        screen = self.screen()
+        self.assertIn('ARGS:FOO BAR', screen)
+        self.assertIn('W0R10\nHELLO API', screen)
+        self.assertIn('K15', screen)
+        self.assertIn('K256', screen)
+        self.assertIn('D0E', screen)
+
     def test_missing_file_and_bad_command(self):
         self.run_to_prompt()
         self.cmd('RUN NOSUCH\n')

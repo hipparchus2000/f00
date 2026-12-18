@@ -25,7 +25,8 @@ build_program(): every CODEORG/DATAORG address moves up 8192 words
 (code 0 -> 0x2000 entry, data 0x1000 -> 0x3000, monitor load area
 0x2000 -> 0x4000 and its re-entry 16 -> 8208), R0 points at CONSOLE
 (0x7FF9 = 32761) instead of UART (0x7FFF = 32767), and the halt
-self-jump becomes SYSCALL (exit to the DOS trap handler).  For the
+self-jump becomes LOADIMM R1,0 / SYSCALL (exit to the DOS trap
+handler; R1=0xF001..0xF006 is a DOS API call).  For the
 monitor, hardcoded load-area immediates (LOADIMM ..,8192) also move
 to 16384, matching its shifted LOADAREA marker.
 
@@ -419,8 +420,10 @@ def transform_source(source_text, monitor=None):
                           r'\g<1>16384', code, flags=re.I)
             code = re.sub(r'\b(LOADIMM\s+R\d+\s*,\s*)16\b',
                           r'\g<1>8208', code, flags=re.I)
-        # Halt self-jump -> exit to DOS.
-        code = re.sub(r'\bJUMPRIMM\s+HALT\b', 'SYSCALL', code,
+        # Halt self-jump -> exit to DOS (SYSCALL with R1=0; R1 in
+        # 0xF001..0xF006 is a DOS API call, see dos/README.md).
+        code = re.sub(r'\bJUMPRIMM\s+HALT\b',
+                      'LOADIMM R1,0\n        SYSCALL', code,
                       flags=re.I)
         out.append(code + sep + comment if sep else code)
     return '\n'.join(out) + '\n'

@@ -23,8 +23,8 @@ only to those MMIO registers, never to simulator internals.
 
 | Piece | Where | Size |
 |---|---|---|
-| DOS code | `0x0000`–`0x17FF` | 5651 words (limit 0x1800) |
-| DOS data/strings/vars/buffers/stack | `0x1800`–`0x1FFF` | 1686 words (limit 0x800) |
+| DOS code | `0x0000`–`0x196F` | 6500 words (limit 0x1970) |
+| DOS data/strings/vars/buffers/stack | `0x1970`–`0x1FFF` | 1673 words (limit 0x690) |
 | Program code / data | `0x2000` / `0x3000` | per .F00 header |
 | Boot ROM (simulator, `boot.f00`) | `0x6000` | 1143 words |
 | Boot buffers/vars/stack (simulator) | `0x2000`–`0x24FF` | program area, clear of the DOS image |
@@ -39,7 +39,7 @@ stack.  Buffers are reserved zero space in the assembly, not
 emitted words.
 
 `DOS.SYS` on the SD image is the DOS memory image: code words from
-`0x0000` followed by data words at `0x1800`, little-endian, gaps
+`0x0000` followed by data words at `0x1970`, little-endian, gaps
 zero-filled (16 KiB for the full `0x0000`–`0x1FFF` span; a
 trailing-zero-trimmed file also works because the DOS zeroes its
 variable area at startup).  The boot ROM loads at most 16 KiB.
@@ -136,11 +136,36 @@ address, sets `R0 = 0x7FF9` (console), `R28` to the DOS stack,
 jumps to the entry address.  The conventional layout is code
 `0x2000`, data `0x3000`.
 
-A program exits with `SYSCALL`: the trap handler sees the softint
-bit (SR0 bit3), prints a newline and re-prompts.  Any other trap
-(illegal instruction) prints `TRAP ERROR` and re-prompts.  The
-handler resets `R0`, the UART pointer, the stack and the trap
-vector, so a program may clobber registers freely.
+A program exits with `SYSCALL` and `R1 = 0`: the trap handler sees
+the softint bit (SR0 bit3), prints a newline and re-prompts.  Any
+other trap (illegal instruction) prints `TRAP ERROR` and
+re-prompts.  The handler resets `R0`, the UART pointer, the stack
+and the trap vector, so a program may clobber registers freely.
+
+### DOS API (SYSCALL services for programs)
+
+`SYSCALL` with `R1` in `0xF001`–`0xF00F` is a DOS service call,
+not an exit: the handler performs the service and returns to the
+instruction after the `SYSCALL`, with the result in `R1`.  All
+other registers except `R0` (console, restored) may be clobbered;
+`SR1`/`SR2` are reset for the next call.  Names and buffers are
+packed bytes (two per word, little-endian, zero-terminated names,
+`[A:|R:]NAME.EXT` 8.3, root directory only):
+
+| R1 | Service | Arguments | Result in R1 |
+|---|---|---|---|
+| `0xF001` | getkey (blocking) | — | key: ASCII/control, or 256+special (256 up, 257 down, 258 right, 259 left, 260 home, 261 end, 262 PgUp, 263 PgDn, 264 Delete) |
+| `0xF002` | getkey (non-blocking) | — | key as above, or 0 if none queued |
+| `0xF003` | read file | R2=name, R3=dest, R4=max bytes | bytes read (truncated at max), or `0xFFFF` on error |
+| `0xF004` | write file (create/truncate) | R2=name, R3=src, R4=length | 0 ok, `0xFFFF` on error |
+| `0xF005` | delete file | R2=name | 0 ok, `0xFFFF` on error |
+| `0xF006` | get command-line args | R2=dest, R3=max bytes | length copied (zero-terminated, text after the program name) |
+| `0xF007` | exit | — | (does not return) |
+
+Keyboard translation (DOS `GETKEY`, used by the line editor and
+the API): UK layout, shift/caps, Ctrl+letter gives control codes
+1–26, arrows/Home/End/PgUp/PgDn/Delete give 256–264 above, UART
+RX is the fallback when no scancode is queued.
 
 ## Filesystem
 

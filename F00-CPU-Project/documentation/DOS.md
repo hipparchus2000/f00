@@ -51,8 +51,8 @@ Words are little-endian byte pairs. The RAM disk lives here.
 
 | Range | Use |
 |---|---|
-| `0x0000`–`0x17FF` | DOS code |
-| `0x1800`–`0x1FFF` | DOS data, strings, sector buffers, stack |
+| `0x0000`–`0x196F` | DOS code |
+| `0x1970`–`0x1FFF` | DOS data, strings, sector buffers, stack |
 | `0x2000`–`0x2FFF` | loaded program code |
 | `0x3000`–`0x3FFF` | loaded program data |
 | `0x6000` | boot ROM (simulator placement; BSRAM init on hardware) |
@@ -84,10 +84,20 @@ Everything DOS + program fits the Tang's 16K-word BSRAM window.
 address, data words, reserved; then code words and data words,
 little-endian. The library programs are reassembled for the DOS
 layout (code `0x2000`, data `0x3000`), with `R0` pointing at
-CONSOLE (`0x7FF9`) instead of UART, and exit by `SYSCALL` to the
-DOS trap handler instead of the halt self-jump. That is the
-program contract: entry with R0 = console, SYSCALL to exit,
-illegal instruction traps back to DOS with an error message.
+CONSOLE (`0x7FF9`) instead of UART, and exit by `SYSCALL` with
+`R1 = 0` to the DOS trap handler instead of the halt self-jump.
+That is the program contract: entry with R0 = console, SYSCALL
+(R1=0) to exit, illegal instruction traps back to DOS with an
+error message.
+
+`SYSCALL` with `R1` in `0xF001`–`0xF006` is a DOS API call that
+returns to the program (result in `R1`, other registers except
+R0 may be clobbered): getkey blocking/non-blocking (ASCII/control
+codes, Ctrl+letter = 1–26, arrows/Home/End/PgUp/PgDn/Delete =
+256–264), read file, write file (create/truncate), delete file,
+and get command-line arguments (text after the program name).
+Names and buffers are packed bytes, two per word little-endian.
+Full table in `dos/README.md`.
 
 ## Boot
 

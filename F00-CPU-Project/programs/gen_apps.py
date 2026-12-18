@@ -1708,6 +1708,8 @@ def main():
 register('EDIT', 'nano-like editor')
 register('TESTVM', 'VM exerciser')
 register('VI', 'vi-like modal editor')
+register('CALC', 'SuperCalc-style spreadsheet')
+register('WORDPRO', 'WordPro-lite word processor')
 
 if __name__ == '__main__':
     main()

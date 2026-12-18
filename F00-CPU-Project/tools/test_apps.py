@@ -16,7 +16,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import f00fs  # noqa: E402
 from f00_system import F00System  # noqa: E402
 
-CTRL_CODES = {'a': 0x1C, 'c': 0x21, 'e': 0x24, 'g': 0x34,
+CTRL_CODES = {'a': 0x1C, 'b': 0x32, 'c': 0x21, 'e': 0x24, 'g': 0x34,
+              'l': 0x4B, 'p': 0x4D, 'q': 0x15, 's': 0x1B,
               'k': 0x42, 'o': 0x44, 'u': 0x3C, 'w': 0x1D,
               'x': 0x22, 'y': 0x35}
 ARROWS = {'up': 0x75, 'down': 0x72, 'right': 0x74, 'left': 0x6B,
@@ -163,6 +164,55 @@ class TestVi(AppTest):
         self.run_to_prompt()
         self.assertEqual(self.extract('VSEED.TXT'),
                          b'one\ntwo\nthree\n')
+
+
+
+class TestCalc(AppTest):
+    def test_formula_and_save(self):
+        self.type('CALC\n')
+        self.run_until('CALC')
+        self.type('\n10\n')             # A1 = 10, move to A2
+        self.run_until('10')
+        self.type('\n20\n')             # A2 = 20, move to A3
+        self.type('\n=SUM(A1:A2)\n')    # A3 formula
+        self.run_until('30')
+        self.arrow('up')
+        self.run_until('=SUM(A1:A2)')
+        self.ctrl('s')
+        self.run_until('File name:')
+        self.type('SHEET.CAL\n')
+        self.run_until('Saved')
+        self.ctrl('q')
+        self.run_to_prompt()
+        data = self.extract('SHEET.CAL')
+        self.assertIn(b'A1 10', data)
+        self.assertIn(b'A3 =SUM(A1:A2)', data)
+
+
+
+class TestWordPro(AppTest):
+    def test_bold_save_print(self):
+        self.type('WORDPRO DOC.TXT\n')
+        self.run_until('WORDPRO')
+        self.type('Hello ')
+        self.ctrl('b')
+        self.type('bold')
+        self.ctrl('b')
+        self.type(' world')
+        self.run_until('world')
+        self.ctrl('o')
+        self.run_until('Saved')
+        self.ctrl('p')
+        self.run_until('Print to file:')
+        self.type('DOC.PRN\n')
+        self.run_until('Printed to file')
+        self.ctrl('x')
+        self.run_to_prompt()
+        self.assertEqual(self.extract('DOC.TXT'),
+                         b'Hello \x01bold\x01 world')
+        prn = self.extract('DOC.PRN')
+        self.assertIn(b'Hello bold world', prn)
+        self.assertNotIn(b'\x01', prn)
 
 
 if __name__ == '__main__':

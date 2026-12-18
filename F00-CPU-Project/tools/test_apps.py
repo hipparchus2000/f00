@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""End-to-end tests for the f00 DOS application library.
+
+Boots DOS in the system simulator and drives each app with
+scripted PS/2 scancodes (typing, Ctrl combos, arrows), asserting
+screen text and files written to the disk image.
+
+Run: python3 tools/test_apps.py [TestClass.test_name]
+"""
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import f00fs  # noqa: E402
+from f00_system import F00System  # noqa: E402
+
+CTRL_CODES = {'a': 0x1C, 'c': 0x21, 'e': 0x24, 'g': 0x34,
+              'k': 0x42, 'o': 0x44, 'u': 0x3C, 'w': 0x1D,
+              'x': 0x22, 'y': 0x35}
+ARROWS = {'up': 0x75, 'down': 0x72, 'right': 0x74, 'left': 0x6B,
+          'home': 0x6C, 'end': 0x69, 'pgup': 0x7D, 'pgdn': 0x79,
+          'del': 0x71}
+
+
+class AppTest(unittest.TestCase):
+    # Boot DOS once per class (simulator boot is ~1.7M steps);
+    # each test must return to the A> prompt and use unique
+    # file names, as disk state persists within the class.
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.img = os.path.join(cls.tmp.name, 'disk.img')
+        f00fs.make_boot_image(cls.img, 10 * 1024 * 1024)
+        cls.sys = F00System(disk_path=cls.img)
+        cls.sys.load_boot_rom(f00fs.boot_rom_words())
+        for addr, word in f00fs.boot_rom_data().items():
+            cls.sys.load_words(addr, [word])
+        probe = cls('run')
+        probe.run_to_prompt()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.sys.close()
+        cls.tmp.cleanup()
+
+    def screen(self):
+        return '\n'.join(self.sys.text())
+
+    def run_to_prompt(self, chunks=250):
+        for _ in range(chunks):
+            result = self.sys.run(max_steps=20000)
+            if result.reason == 'halt':
+                return result
+            if any(line.rstrip() == 'A>'
+                   for line in self.screen().split('\n')):
+                return result
+        self.fail(f'no prompt; screen:\n{self.screen()}')
+
+    def run_until(self, text, chunks=250):
+        for _ in range(chunks):
+            if text in self.screen():
+                return
+            self.sys.run(max_steps=20000)
+        self.fail(f'{text!r} not on screen:\n{self.screen()}')
+
+    def cmd(self, text):
+        self.sys.type_text(text)
+        return self.run_to_prompt()
+
+    def type(self, text):
+        self.sys.type_text(text)
+
+    def ctrl(self, letter):
+        code = CTRL_CODES[letter]
+        self.sys.inject_scancodes(
+            [0x14, code, 0xF0, code, 0xF0, 0x14])
+
+    def arrow(self, name):
+        code = ARROWS[name]
+        self.sys.inject_scancodes([0xE0, code, 0xE0, 0xF0, code])
+
+    def esc(self):
+        self.sys.inject_scancodes([0x76, 0xF0, 0x76])
+
+    def extract(self, name):
+        return f00fs.extract_file(self.img, name)
+
+    def add_file(self, name, data):
+        f00fs.add_file(self.img, name, data)
+
+
+class TestEdit(AppTest):
+    def test_create_save_reopen(self):
+        self.type('EDIT NOTE.TXT\n')
+        self.run_until('EDIT')
+        self.type('Hello f00\nSecond line')
+        self.run_until('Second line')
+        self.ctrl('o')                   # save
+        self.run_until('Saved')
+        self.ctrl('x')                   # exit (unmodified)
+        self.run_to_prompt()
+        self.assertEqual(self.extract('NOTE.TXT'),
+                         b'Hello f00\nSecond line')
+        # Reopen, append, save with prompt-free Ctrl-O, exit.
+        self.type('EDIT NOTE.TXT\n')
+        self.run_until('Second line')
+        self.arrow('down')
+        self.arrow('end')
+        self.type('!')
+        self.run_until('Second line!')
+        self.ctrl('x')                   # modified: asks Y/N
+        self.run_until('Save modified')
+        self.type('y')
+        self.run_to_prompt()
+        self.assertEqual(self.extract('NOTE.TXT'),
+                         b'Hello f00\nSecond line!')
+
+    def test_search_and_cut(self):
+        self.add_file('SEED.TXT', b'alpha\nbeta\ngamma\n')
+        self.type('EDIT SEED.TXT\n')
+        self.run_until('gamma')
+        self.ctrl('w')
+        self.run_until('Search:')
+        self.type('beta\n')
+        self.run_until('Found')
+        self.ctrl('k')                   # cut beta line
+        self.run_until('Line cut')
+        self.ctrl('o')
+        self.run_until('Saved')
+        self.ctrl('x')
+        self.run_to_prompt()
+        self.assertEqual(self.extract('SEED.TXT'),
+                         b'alpha\ngamma\n')
+
+
+
+class TestVi(AppTest):
+    def test_insert_write_quit(self):
+        self.type('VI VNOTE.TXT\n')
+        self.run_until('VI')
+        self.type('iHello vi')
+        self.run_until('Hello vi')
+        self.esc()
+        self.type(':wq\n')
+        self.run_to_prompt()
+        self.assertEqual(self.extract('VNOTE.TXT'), b'Hello vi')
+
+    def test_dd_yy_p_search(self):
+        self.add_file('VSEED.TXT', b'one\ntwo\nthree\n')
+        self.type('VI VSEED.TXT\n')
+        self.run_until('three')
+        self.type('j')                   # down to two
+        self.type('yy')                  # yank two
+        self.type('p')                   # paste below -> two again
+        self.run_until('two')
+        self.type('k')                   # up
+        self.type('dd')                  # delete a two line
+        self.type('/three\n')
+        self.run_until('Found')
+        self.type(':wq\n')
+        self.run_to_prompt()
+        self.assertEqual(self.extract('VSEED.TXT'),
+                         b'one\ntwo\nthree\n')
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

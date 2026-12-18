@@ -59,7 +59,8 @@ FAT16_MIN_CLUSTERS = 4085
 FAT16_MAX_CLUSTERS = 65524
 ENTRY_ADDR = 0x2000
 DATA_ADDR = 0x3000
-PROGRAMS = ('hangman', 'guess', 'wumpus', 'quiz', 'banner', 'monitor')
+PROGRAMS = ('hangman', 'guess', 'wumpus', 'quiz', 'banner', 'monitor',
+            'edit', 'vi')
 
 _NAME_RE = re.compile(r"^[A-Z0-9$%'\-_@~`!(){}^#&]{1,8}"
                       r"(\.[A-Z0-9$%'\-_@~`!(){}^#&]{1,3})?$")

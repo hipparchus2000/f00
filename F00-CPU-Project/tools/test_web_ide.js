@@ -294,7 +294,7 @@ HANDLER:
   check(/HANGMAN\s+F00\s+1K/.test(sim.screenText()) &&
         /MONITOR\s+F00\s+2K/.test(sim.screenText()) &&
         /DOS\s+SYS\s+16K/.test(sim.screenText()) &&
-        !sim.screenText().includes('0K'),
+        !/\s0K/.test(sim.screenText()),
         'DIR sizes ceil to K (682->1K, 1056->2K, 16384->16K)');
 
   sim.typeText('RUN HANGMAN\n');

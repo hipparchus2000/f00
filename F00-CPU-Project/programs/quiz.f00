@@ -1,0 +1,284 @@
+; quiz.f00 - three-question arithmetic quiz.
+; Each answer is exactly two decimal digits then newline
+; (leading zero below 10, e.g. 05). Prints CORRECT or WRONG
+; after each, then the score out of 3.
+; Questions: 7+5, 9-4, 6*7.  Test: 12, 05, 41 -> 2/3.
+; State: R10 = score.
+;
+; Register convention (all programs in this folder):
+;   R0 = 0x7FFF UART address, always.  R26/R27 = scratch.
+;   R29 = subroutine/goto target, R30 = return address.
+;   R28/R25 = saved return address for nested calls (where used).
+;   State lives in R10-R24. PRINT/GETC are leaf subroutines.
+; Data strings are WORD byte values in data memory from
+; 0x1000, zero-terminated. The assembler gives a label before
+; WORD the current code PC, so each data item is preceded by
+; CODEORG <its data address> to make the label usable with
+; LOADIMM. WORD itself writes to data memory (DATAORG pointer).
+
+DATAORG 4096            ; data image starts at 0x1000
+CODEORG 4096          ; label value = data address (see header)
+MSG_BANNER: WORD 65   ; "ARITHMETIC QUIZ\n"
+        WORD 82   ; 'R'
+        WORD 73   ; 'I'
+        WORD 84   ; 'T'
+        WORD 72   ; 'H'
+        WORD 77   ; 'M'
+        WORD 69   ; 'E'
+        WORD 84   ; 'T'
+        WORD 73   ; 'I'
+        WORD 67   ; 'C'
+        WORD 32   ; space
+        WORD 81   ; 'Q'
+        WORD 85   ; 'U'
+        WORD 73   ; 'I'
+        WORD 90   ; 'Z'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4113          ; label value = data address (see header)
+Q1: WORD 55   ; "7+5= "
+        WORD 43   ; '+'
+        WORD 53   ; '5'
+        WORD 61   ; '='
+        WORD 32   ; space
+        WORD 0   ; terminator
+CODEORG 4119          ; label value = data address (see header)
+Q2: WORD 57   ; "9-4= "
+        WORD 45   ; '-'
+        WORD 52   ; '4'
+        WORD 61   ; '='
+        WORD 32   ; space
+        WORD 0   ; terminator
+CODEORG 4125          ; label value = data address (see header)
+Q3: WORD 54   ; "6*7= "
+        WORD 42   ; '*'
+        WORD 55   ; '7'
+        WORD 61   ; '='
+        WORD 32   ; space
+        WORD 0   ; terminator
+CODEORG 4131          ; label value = data address (see header)
+MSG_CORRECT: WORD 67   ; "CORRECT\n"
+        WORD 79   ; 'O'
+        WORD 82   ; 'R'
+        WORD 82   ; 'R'
+        WORD 69   ; 'E'
+        WORD 67   ; 'C'
+        WORD 84   ; 'T'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4140          ; label value = data address (see header)
+MSG_WRONG: WORD 87   ; "WRONG\n"
+        WORD 82   ; 'R'
+        WORD 79   ; 'O'
+        WORD 78   ; 'N'
+        WORD 71   ; 'G'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4147          ; label value = data address (see header)
+MSG_SCORE: WORD 83   ; "SCORE "
+        WORD 67   ; 'C'
+        WORD 79   ; 'O'
+        WORD 82   ; 'R'
+        WORD 69   ; 'E'
+        WORD 32   ; space
+        WORD 0   ; terminator
+
+; ---- code ----
+CODEORG 0
+START:
+        LOADIMM R0,32767      ; R0 = UART address 0x7FFF
+        LOADIMM R1,MSG_BANNER ; print MSG_BANNER
+        LOADIMM R30,RET_1     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_1:
+        LOADIMM R10,0         ; score = 0
+        LOADIMM R1,Q1         ; print Q1
+        LOADIMM R30,RET_2     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_2:
+        LOADIMM R30,RET_3     ; call READ2
+        LOADIMM R29,READ2
+        JUMPABS R29
+RET_3:
+        LOADIMM R26,12
+        SUB R1,R26            ; Z if answer == 12
+        JUMPRIMMZ OK_4
+        LOADIMM R1,MSG_WRONG  ; print MSG_WRONG
+        LOADIMM R30,RET_6     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_6:
+        LOADIMM R29,NEXT_5    ; goto NEXT_5
+        JUMPABS R29
+OK_4:
+        LOADIMM R1,MSG_CORRECT; print MSG_CORRECT
+        LOADIMM R30,RET_7     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_7:
+        LOADIMM R27,1
+        ADD R27,R10           ; R10 = R10+1 (clobbers R27, flags)
+NEXT_5:
+        LOADIMM R1,Q2         ; print Q2
+        LOADIMM R30,RET_8     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_8:
+        LOADIMM R30,RET_9     ; call READ2
+        LOADIMM R29,READ2
+        JUMPABS R29
+RET_9:
+        LOADIMM R26,5
+        SUB R1,R26            ; Z if answer == 5
+        JUMPRIMMZ OK_10
+        LOADIMM R1,MSG_WRONG  ; print MSG_WRONG
+        LOADIMM R30,RET_12    ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_12:
+        LOADIMM R29,NEXT_11   ; goto NEXT_11
+        JUMPABS R29
+OK_10:
+        LOADIMM R1,MSG_CORRECT; print MSG_CORRECT
+        LOADIMM R30,RET_13    ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_13:
+        LOADIMM R27,1
+        ADD R27,R10           ; R10 = R10+1 (clobbers R27, flags)
+NEXT_11:
+        LOADIMM R1,Q3         ; print Q3
+        LOADIMM R30,RET_14    ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_14:
+        LOADIMM R30,RET_15    ; call READ2
+        LOADIMM R29,READ2
+        JUMPABS R29
+RET_15:
+        LOADIMM R26,42
+        SUB R1,R26            ; Z if answer == 42
+        JUMPRIMMZ OK_16
+        LOADIMM R1,MSG_WRONG  ; print MSG_WRONG
+        LOADIMM R30,RET_18    ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_18:
+        LOADIMM R29,NEXT_17   ; goto NEXT_17
+        JUMPABS R29
+OK_16:
+        LOADIMM R1,MSG_CORRECT; print MSG_CORRECT
+        LOADIMM R30,RET_19    ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_19:
+        LOADIMM R27,1
+        ADD R27,R10           ; R10 = R10+1 (clobbers R27, flags)
+NEXT_17:
+        LOADIMM R1,MSG_SCORE  ; print MSG_SCORE
+        LOADIMM R30,RET_20    ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_20:
+        LOADIMM R1,48         ; '0'
+        ADD R10,R1
+        STORE R1,R0
+        LOADIMM R1,47         ; putc '/'
+        STORE R1,R0
+        LOADIMM R1,51         ; putc '3'
+        STORE R1,R0
+        LOADIMM R1,10         ; putc newline
+        STORE R1,R0
+
+HALT:
+        JUMPRIMM HALT         ; halt: self-jump
+
+; PRINT: R1 = data address of zero-terminated byte string.
+; Clobbers R1,R2,R26,R27. Leaf (no nested call).
+PRINT:
+        LOAD R1,R2            ; R2 = Mem[R1]
+        LOADIMM R26,0
+        SUB R2,R26            ; Z set if R2 is zero
+        JUMPRIMMZ PRINT_DONE
+        STORE R2,R0           ; UART out
+        LOADIMM R27,1
+        ADD R27,R1            ; R1 = R1+1 (clobbers R27, flags)
+        JUMPRIMM PRINT
+PRINT_DONE:
+        JUMPABS R30           ; return
+
+; GETC: poll UART, return byte in R1. Clobbers R26. Leaf.
+GETC:
+        LOAD R0,R1            ; UART in, 0 = none yet
+        LOADIMM R26,0
+        SUB R1,R26            ; Z set if R1 is zero
+        JUMPRIMMZ GETC        ; keep polling
+        JUMPABS R30           ; return
+
+; READ2: read exactly two decimal digits then newline
+; (whitespace before/between digits is skipped; digits are
+; echoed, newline echoed). Returns value 0-99 in R1.
+; Saves return address in R25 (calls GETC). Clobbers R1,R20,R21,R22,R26,R27.
+READ2:
+        MOVE R30,R25          ; save return address
+READ2_D1:
+        LOADIMM R30,RET_21    ; call GETC
+        LOADIMM R29,GETC
+        JUMPABS R29
+RET_21:
+        LOADIMM R26,10
+        SUB R1,R26            ; R26=R1-10: Z if equal, C if R1<10
+        JUMPRIMMZ READ2_D1
+        LOADIMM R26,13
+        SUB R1,R26            ; R26=R1-13: Z if equal, C if R1<13
+        JUMPRIMMZ READ2_D1
+        LOADIMM R26,32
+        SUB R1,R26            ; R26=R1-32: Z if equal, C if R1<32
+        JUMPRIMMZ READ2_D1
+        STORE R1,R0           ; echo digit
+        LOADIMM R26,48
+        SUB R1,R26            ; R26 = digit value
+        MOVE R26,R20          ; R20 = tens digit
+READ2_D2:
+        LOADIMM R30,RET_22    ; call GETC
+        LOADIMM R29,GETC
+        JUMPABS R29
+RET_22:
+        LOADIMM R26,10
+        SUB R1,R26            ; R26=R1-10: Z if equal, C if R1<10
+        JUMPRIMMZ READ2_D2
+        LOADIMM R26,13
+        SUB R1,R26            ; R26=R1-13: Z if equal, C if R1<13
+        JUMPRIMMZ READ2_D2
+        LOADIMM R26,32
+        SUB R1,R26            ; R26=R1-32: Z if equal, C if R1<32
+        JUMPRIMMZ READ2_D2
+        STORE R1,R0           ; echo digit
+        LOADIMM R26,48
+        SUB R1,R26
+        MOVE R26,R1           ; R1 = units digit
+        SHIFTL R20,R22        ; R22 = tens*2
+        SHIFTL R22,R21        ; R21 = tens*4
+        SHIFTL R21,R21        ; R21 = tens*8
+        ADD R22,R21           ; R21 = tens*10
+        ADD R1,R21            ; R21 = tens*10 + units
+READ2_EOL:
+        LOADIMM R30,RET_23    ; call GETC
+        LOADIMM R29,GETC
+        JUMPABS R29
+RET_23:
+        LOADIMM R26,10
+        SUB R1,R26            ; R26=R1-10: Z if equal, C if R1<10
+        JUMPRIMMZ READ2_DONE
+        LOADIMM R26,13
+        SUB R1,R26            ; R26=R1-13: Z if equal, C if R1<13
+        JUMPRIMMZ READ2_DONE
+        JUMPRIMM READ2_EOL
+READ2_DONE:
+        LOADIMM R1,10         ; putc newline
+        STORE R1,R0
+        MOVE R21,R1           ; return value in R1
+        MOVE R25,R30          ; restore return address
+        JUMPABS R30           ; return

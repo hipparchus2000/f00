@@ -824,6 +824,10 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
 
     <script>
         // F00 CPU Instruction Set Constants
+        // Canonical encoding (18 Dec 2026, matches VHDL + golden model):
+        // bits 15..10 opcode, bits 9..5 operand1 (Ra), bits 4..0
+        // operand2 (Rb, destination). JUMPRIMM* bits 9..0 = signed
+        // offset from the jump's own PC. LOADIMM immediate follows.
         const OPCODES = {
             LOAD: 0, STORE: 1, MOVE: 2, SHIFTL: 3, SHIFTR: 4,
             JUMPABS: 5, JUMPRIMM: 6, JUMPRIMMC: 7,
@@ -847,7 +851,13 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
                 this.dataOrg = 0;
                 this.codePointer = 0;
                 this.dataPointer = 0;
-                this.rom = new Array(32768).fill(0);
+                // Unified memory (Jeff, 18 Dec 2026): instruction
+                // fetch and data access map to the same physical
+                // memory, von Neumann behaviour over Harvard ports,
+                // so the DOS/monitor can load and run programs.
+                // rom and ram are the same array.
+                this.rom = new Array(65536).fill(0);
+                this.ram = this.rom;
                 this.errors = [];
                 this.pass = 1;
             }
@@ -870,6 +880,7 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
                     success: this.errors.length === 0,
                     errors: this.errors,
                     rom: this.rom,
+                    ram: this.ram,
                     symbols: Object.fromEntries(this.symbols),
                     codeSize: this.codePointer - this.codeOrg
                 };
@@ -907,7 +918,10 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
                     line = parts[1].trim();
                     
                     if (this.pass === 1) {
-                        this.symbols.set(label, this.codePointer);
+                        // WORD labels name data addresses, others code.
+                        this.symbols.set(label,
+                            /^WORD\b/i.test(line) ? this.dataPointer
+                                                  : this.codePointer);
                     }
                 }
 
@@ -933,7 +947,7 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
 
                 if (opcode === 'WORD') {
                     if (this.pass === 2) {
-                        this.rom[this.dataPointer] = this.parseNumber(tokens[1]);
+                        this.ram[this.dataPointer] = this.parseNumber(tokens[1]) & 0xFFFF;
                     }
                     this.dataPointer++;
                     return;
@@ -945,14 +959,14 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
 
             assembleInstruction(opcode, operands, lineNum) {
                 if (this.pass === 2) {
-                    const instruction = this.encodeInstruction(opcode, operands);
+                    const instruction = this.encodeInstruction(opcode, operands, this.codePointer);
                     this.rom[this.codePointer] = instruction;
                     
                     // Handle instructions that need immediate values
                     if (opcode === 'LOADIMM') {
                         this.codePointer++;
                         const immediate = this.parseOperand(operands[1]);
-                        this.rom[this.codePointer] = immediate;
+                        this.rom[this.codePointer] = immediate & 0xFFFF;
                         // Don't increment here - let the common code handle it
                     }
                 } else {
@@ -966,39 +980,40 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
                 this.codePointer++;
             }
 
-            encodeInstruction(opcode, operands) {
+            encodeInstruction(opcode, operands, pc) {
                 const opcodeNum = OPCODES[opcode];
                 if (opcodeNum === undefined) {
                     throw new Error(`Unknown opcode: ${opcode}`);
                 }
-
-                let instruction = 0;
-
-                // Determine instruction format based on opcode
+                const base = opcodeNum << 10;
                 if (opcode === 'LOADIMM') {
-                    // Format: 01xxxxxx rrrrr xxxxx (reg + immediate in next word)
-                    const reg = this.parseRegister(operands[0]);
-                    instruction = (0x01 << 14) | (opcodeNum << 10) | (reg << 5);
-                } else if (opcode.startsWith('JUMP') && opcode.includes('IMM')) {
-                    // Format: 00xxxxxx iiiiiiiiii (short immediate)
-                    let immediate = this.parseOperand(operands[0]);
-                    if (immediate > 511) immediate = immediate - 1024;
-                    instruction = (0x00 << 14) | (opcodeNum << 10) | (immediate & 0x3FF);
+                    return base | (this.parseRegister(operands[0]) << 5);
+                } else if (opcode.startsWith('JUMPRIMM')) {
+                    // Label operand -> offset from this instruction;
+                    // numeric operand -> offset directly.
+                    let offset;
+                    if (this.symbols.has(operands[0])) {
+                        offset = this.symbols.get(operands[0]) - pc;
+                    } else {
+                        offset = this.parseNumber(operands[0]);
+                    }
+                    if (offset < -512 || offset > 511) {
+                        throw new Error(`Jump offset ${offset} out of range (-512..511)`);
+                    }
+                    return base | (offset & 0x3FF);
+                } else if (opcode === 'SUPERSWAP') {
+                    const m = /^SR(\d+)$/i.exec(operands[0]);
+                    if (!m) throw new Error(`Invalid supervisor register: ${operands[0]}`);
+                    return base | (parseInt(m[1]) << 5) |
+                           this.parseRegister(operands[1]);
                 } else if (operands.length === 0) {
-                    // Format: 11xxxxxx xxxxxxxxxx (no operands)
-                    instruction = (0x03 << 14) | (opcodeNum << 10);
+                    return base;
                 } else if (operands.length === 1) {
-                    // Format: 10xxxxxx rrrrr xxxxx (single register)
-                    const reg = this.parseRegister(operands[0]);
-                    instruction = (0x02 << 14) | (opcodeNum << 10) | (reg << 5);
-                } else if (operands.length === 2) {
-                    // Format: 10xxxxxx rrrrr rrrrr (reg2reg)
-                    const reg1 = this.parseRegister(operands[0]);
-                    const reg2 = this.parseRegister(operands[1]);
-                    instruction = (0x02 << 14) | (opcodeNum << 10) | (reg1 << 5) | reg2;
+                    return base | (this.parseRegister(operands[0]) << 5);
+                } else {
+                    return base | (this.parseRegister(operands[0]) << 5) |
+                           this.parseRegister(operands[1]);
                 }
-
-                return instruction;
             }
 
             parseRegister(operand) {
@@ -1013,10 +1028,10 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
             }
 
             parseOperand(operand) {
-                if (operand.startsWith('R')) {
-                    return this.parseRegister(operand);
-                } else if (this.symbols.has(operand)) {
+                if (this.symbols.has(operand)) {
                     return this.symbols.get(operand);
+                } else if (/^R\d+$/i.test(operand)) {
+                    return this.parseRegister(operand);
                 } else {
                     return this.parseNumber(operand);
                 }
@@ -1045,8 +1060,16 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
 
             reset() {
                 this.registers = new Array(32).fill(0);
-                this.rom = new Array(32768).fill(0);
-                this.ram = new Array(32768).fill(0);
+                // Unified memory (Jeff, 18 Dec 2026): instruction
+                // fetch and data access map to the same physical
+                // memory, von Neumann behaviour over Harvard ports,
+                // so the DOS/monitor can load and run programs.
+                // rom and ram are the same array.
+                this.rom = new Array(65536).fill(0);
+                this.ram = this.rom;
+                this.mmuCode = new Array(256).fill(0);
+                this.mmuData = new Array(256).fill(0);
+                this.irq = false;
                 this.pc = 0;
                 this.usr = 0;  // User status register
                 this.sr = [0x0010, 0, 0, 0, 0];  // Supervisor registers
@@ -1058,9 +1081,14 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
                 this.lastChangedRegs = new Set();
             }
 
-            loadRom(romData) {
+            loadRom(romData, ramData) {
                 for (let i = 0; i < Math.min(romData.length, this.rom.length); i++) {
                     this.rom[i] = romData[i] || 0;
+                }
+                if (ramData) {
+                    for (let i = 0; i < Math.min(ramData.length, this.ram.length); i++) {
+                        this.ram[i] = ramData[i] || 0;
+                    }
                 }
             }
 
@@ -1069,7 +1097,21 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
 
                 this.lastChangedRegs.clear();
                 
-                const instruction = this.readPhysMem(this.pc);
+                if (this.irq && (this.sr[0] & 0x0004)) {
+                    this.irq = false;
+                    this.sr[0] &= ~0x0002;
+                    this.trap(this.pc, {});
+                    this.cycles++;
+                    return !this.halted;
+                }
+                if (this.sr[0] & 0x0002) return false;  // freeze
+                const fetchPhys = this.translate(this.pc, true, false);
+                if (fetchPhys === null) {
+                    this.trap(this.pc, {illegal: true});
+                    this.cycles++;
+                    return !this.halted;
+                }
+                const instruction = this.rom[fetchPhys];
                 this.cycles++;
                 
                 const result = this.decode(instruction);
@@ -1095,131 +1137,148 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
             }
 
             decode(instruction) {
-                // Extract format and opcode separately
-                const format = (instruction & 0xC000) >> 14;  // bits 15-14
-                const opcode = (instruction & 0x3C00) >> 10;   // bits 13-10  
+                // Canonical: opcode bits 15..10, operand1 9..5, operand2 4..0
+                const opcode = (instruction & 0xFC00) >> 10;
                 const operand1 = (instruction & 0x03E0) >> 5;
                 const operand2 = instruction & 0x001F;
                 const shortImm = this.signExtend(instruction & 0x03FF, 10);
-                
-                console.log(`Execute: PC=${this.pc} instr=0x${instruction.toString(16)} format=${format} opcode=${opcode}`);
-                
+                const ra = this.registers[operand1];
+                const rb = this.registers[operand2];
                 let jumped = false;
-                
-                // Extract status flags
                 const carryFlag = this.usr & 0x0001;
                 const zeroFlag = (this.usr & 0x0002) >> 1;
-                const superFlag = (this.sr[0] & 0x0010) >> 4;
-                
-                // Handle LOADIMM special case (format=1)
-                if (format === 1) {
-                    // LOADIMM: format 01xxxxxx rrrrr xxxxx
-                    this.pc = (this.pc + 1) & 0xFFFF;
-                    const immediate = this.readPhysMem(this.pc);
-                    // console.log(`LOADIMM R${operand1},${immediate}: Loading ${immediate} into R${operand1}`);
-                    this.setRegister(operand1, immediate);
-                    // LOADIMM uses 2 words, advance PC to next instruction
-                    this.pc = (this.pc + 1) & 0xFFFF;
-                    jumped = true; // Prevent automatic PC increment
-                } else {
-                    // Regular instruction decoding
-                    switch (opcode) {
-                    case OPCODES.MOVE:
-                        this.setRegister(operand2, this.registers[operand1]);
-                        break;
-                        
-                    case OPCODES.LOAD:
-                        this.setRegister(operand2, this.readPhysMem(this.registers[operand1]));
-                        break;
-                        
-                    case OPCODES.STORE:
-                        // STORE Ra,Rb: Store value from Ra into memory address in Rb  
-                        // operand1=Ra (source), operand2=Rb (address register)
-                        this.writePhysMem(this.registers[operand2], this.registers[operand1]);
-                        break;
-                        
-                    case OPCODES.ADD:
-                        const addResult = this.registers[operand1] + this.registers[operand2];
-                        this.setRegister(operand2, addResult & 0xFFFF);
-                        this.updateFlags(addResult);
-                        break;
-                        
-                    case OPCODES.SUB:
-                        const subResult = this.registers[operand1] - this.registers[operand2];
-                        this.setRegister(operand2, subResult & 0xFFFF);
-                        this.updateFlags(subResult);
-                        break;
-                        
-                    case OPCODES.AND:
-                        const andResult = this.registers[operand1] & this.registers[operand2];
-                        this.setRegister(operand2, andResult);
-                        this.updateFlags(andResult);
-                        break;
-                        
-                    case OPCODES.OR:
-                        const orResult = this.registers[operand1] | this.registers[operand2];
-                        this.setRegister(operand2, orResult);
-                        this.updateFlags(orResult);
-                        break;
-                        
-                    case OPCODES.NOT:
-                        const notResult = (~this.registers[operand1]) & 0xFFFF;
-                        this.setRegister(operand2, notResult);
-                        this.updateFlags(notResult);
-                        break;
-                        
-                    case OPCODES.SHIFTL:
-                        const shiftLResult = this.registers[operand1] << 1;
-                        this.setRegister(operand2, shiftLResult & 0xFFFF);
-                        this.updateFlags(shiftLResult);
-                        break;
-                        
-                    case OPCODES.SHIFTR:
-                        const shiftRResult = this.registers[operand1] >> 1;
-                        this.setRegister(operand2, shiftRResult);
-                        this.updateFlags(shiftRResult);
-                        break;
-                        
-                    case OPCODES.JUMPABS:
-                        this.pc = this.registers[operand1];
+                const overflowFlag = (this.usr & 0x0004) >> 2;
+
+                switch (opcode) {
+                case OPCODES.LOADIMM: {
+                    const immPhys = this.translate((this.pc + 1) & 0xFFFF, true, false);
+                    if (immPhys === null) {
+                        this.trap(this.pc, {illegal: true});
+                    } else {
+                        this.setRegister(operand1, this.rom[immPhys]);
+                        this.pc = (this.pc + 2) & 0xFFFF;
+                    }
+                    jumped = true;
+                    break;
+                }
+                case OPCODES.MOVE:
+                    this.setRegister(operand2, ra);
+                    break;
+                case OPCODES.LOAD: {
+                    const phys = this.translate(ra, false, false);
+                    if (phys === null) {
+                        this.trap(this.pc, {illegal: true});
                         jumped = true;
-                        break;
-                        
-                    case OPCODES.JUMPREL:
-                        this.pc = (this.pc + this.registers[operand1]) & 0xFFFF;
+                    } else {
+                        this.setRegister(operand2, this.readDataMem(phys));
+                    }
+                    break;
+                }
+                case OPCODES.STORE: {
+                    const phys = this.translate(rb, false, true);
+                    if (phys === null) {
+                        this.trap(this.pc, {illegal: true});
                         jumped = true;
-                        break;
-                        
-                    case OPCODES.JUMPRIMM:
-                        this.pc = (this.pc + shortImm) & 0xFFFF;
+                    } else {
+                        this.writeDataMem(phys, ra);
+                    }
+                    break;
+                }
+                case OPCODES.ADD: {
+                    const full = ra + rb;
+                    const ovf = ((ra ^ full) & (rb ^ full) & 0x8000) !== 0;
+                    this.setRegister(operand2, full);
+                    this.updateFlags(full, full > 0xFFFF, ovf);
+                    break;
+                }
+                case OPCODES.SUB: {
+                    const full = ra - rb;
+                    const ovf = ((ra ^ rb) & (ra ^ full) & 0x8000) !== 0;
+                    this.setRegister(operand2, full);
+                    this.updateFlags(full, ra < rb, ovf);  // carry = borrow
+                    break;
+                }
+                case OPCODES.AND:
+                    this.setRegister(operand2, ra & rb);
+                    this.updateFlags(ra & rb, null, null);
+                    break;
+                case OPCODES.OR:
+                    this.setRegister(operand2, ra | rb);
+                    this.updateFlags(ra | rb, null, null);
+                    break;
+                case OPCODES.NOT:
+                    this.setRegister(operand2, (~ra) & 0xFFFF);
+                    this.updateFlags((~ra) & 0xFFFF, null, null);
+                    break;
+                case OPCODES.SHIFTL:
+                case OPCODES.SHIFTR:
+                case OPCODES.ROTATEL:
+                case OPCODES.ROTATER:
+                case OPCODES.SHIFTLC:
+                case OPCODES.SHIFTRC:
+                case OPCODES.ROTATELC:
+                case OPCODES.ROTATERC: {
+                    const c = carryFlag;
+                    let res, carry;
+                    if (opcode === OPCODES.SHIFTL) { res = (ra << 1) & 0xFFFF; carry = ra >> 15; }
+                    else if (opcode === OPCODES.SHIFTR) { res = ra >> 1; carry = ra & 1; }
+                    else if (opcode === OPCODES.ROTATEL) { res = ((ra << 1) | (ra >> 15)) & 0xFFFF; carry = ra >> 15; }
+                    else if (opcode === OPCODES.ROTATER) { res = (ra >> 1) | ((ra & 1) << 15); carry = ra & 1; }
+                    else if (opcode === OPCODES.SHIFTLC || opcode === OPCODES.ROTATELC) { res = ((ra << 1) | c) & 0xFFFF; carry = ra >> 15; }
+                    else { res = (ra >> 1) | (c << 15); carry = ra & 1; }
+                    this.setRegister(operand2, res);
+                    this.updateFlags(res, carry !== 0, null);
+                    break;
+                }
+                case OPCODES.JUMPABS:
+                    this.pc = ra;
+                    jumped = true;
+                    break;
+                case OPCODES.JUMPREL:
+                    this.pc = (this.pc + (ra >= 32768 ? ra - 65536 : ra)) & 0xFFFF;
+                    jumped = true;
+                    break;
+                case OPCODES.JUMPRIMM:
+                case OPCODES.JUMPRIMMC:
+                case OPCODES.JUMPRIMMZ:
+                case OPCODES.JUMPRIMMO: {
+                    const take = opcode === OPCODES.JUMPRIMM ||
+                        (opcode === OPCODES.JUMPRIMMC && carryFlag) ||
+                        (opcode === OPCODES.JUMPRIMMZ && zeroFlag) ||
+                        (opcode === OPCODES.JUMPRIMMO && overflowFlag);
+                    this.pc = take ? (this.pc + shortImm) & 0xFFFF
+                                   : (this.pc + 1) & 0xFFFF;
+                    jumped = true;
+                    break;
+                }
+                case OPCODES.SYSCALL:
+                    this.trap((this.pc + 1) & 0xFFFF, {softint: true});
+                    jumped = true;
+                    break;
+                case OPCODES.SUPERSWAP: {
+                    if (!(this.sr[0] & 0x0010) || operand1 > 4) {
+                        this.trap(this.pc, {illegal: true});
                         jumped = true;
-                        break;
-                        
-                    case OPCODES.JUMPRIMMC:
-                        if (carryFlag) {
-                            this.pc = (this.pc + shortImm) & 0xFFFF;
-                        }
-                        jumped = true;
-                        break;
-                        
-                    case OPCODES.JUMPRIMMZ:
-                        if (zeroFlag) {
-                            this.pc = (this.pc + shortImm) & 0xFFFF;
-                        }
-                        jumped = true;
-                        break;
-                        
-                    case OPCODES.SYSCALL:
-                        this.handleSysCall();
-                        break;
-                        
-                    default:
-                        console.log(`ILLEGAL INSTRUCTION: PC=${this.pc} instr=0x${instruction.toString(16)} format=${format} opcode=${opcode} operand1=${operand1} operand2=${operand2}`);
-                        this.handleIllegalInstruction();
                         break;
                     }
+                    let old;
+                    if (operand1 === 4) {
+                        const idx = this.sr[3] & 0x1FF;
+                        const table = (idx & 0x100) ? this.mmuCode : this.mmuData;
+                        old = table[idx & 0xFF];
+                        table[idx & 0xFF] = rb;
+                    } else {
+                        old = this.sr[operand1];
+                        this.sr[operand1] = operand1 === 0 ? (rb & 0x1F) : rb;
+                    }
+                    this.setRegister(operand2, old);
+                    break;
                 }
-                
+                default:
+                    this.trap(this.pc, {illegal: true});
+                    jumped = true;
+                    break;
+                }
                 return { jumped };
             }
 
@@ -1230,73 +1289,60 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
                 }
             }
 
-            updateFlags(result) {
-                // Update zero flag
-                if ((result & 0xFFFF) === 0) {
-                    this.usr |= 0x0002;
-                } else {
-                    this.usr &= 0xFFFD;
+            updateFlags(result, carry, overflow) {
+                if ((result & 0xFFFF) === 0) this.usr |= 0x0002;
+                else this.usr &= 0xFFFD;
+                if (carry !== null) {
+                    if (carry) this.usr |= 0x0001; else this.usr &= 0xFFFE;
                 }
-                
-                // Update carry flag
-                if (result > 0xFFFF || result < 0) {
-                    this.usr |= 0x0001;
-                } else {
-                    this.usr &= 0xFFFE;
+                if (overflow !== null) {
+                    if (overflow) this.usr |= 0x0004; else this.usr &= 0xFFFB;
                 }
             }
 
-            readPhysMem(address) {
+            translate(address, code, write) {
                 address &= 0xFFFF;
-                
-                if (address === 32767) {
-                    // Virtual UART input
-                    if (this.inputBuffer.length > 0) {
-                        return this.inputBuffer.shift();
-                    }
-                    return 0;
-                } else if (address < 32767) {
-                    return this.rom[address];
-                } else {
-                    return this.ram[address - 32768] || 0;
-                }
+                if (this.sr[0] & 0x0010) return address;  // supervisor bypass
+                const entry = (code ? this.mmuCode : this.mmuData)[address >> 8];
+                if (!(entry & 0x8000)) return null;
+                if (write && !code && !(entry & 0x4000)) return null;
+                return ((entry & 0xFF) << 8) | (address & 0xFF);
             }
 
-            writePhysMem(address, data) {
-                address &= 0xFFFF;
+            trap(returnPc, opts) {
+                this.ram[this.sr[1] & 0xFFFF] = returnPc & 0xFFFF;
+                this.sr[1] = (this.sr[1] + 1) & 0xFFFF;
+                this.sr[0] |= 0x0010;
+                this.sr[0] &= ~0x0004;
+                if (opts.illegal) this.sr[0] |= 0x0001;
+                if (opts.softint) {
+                    this.sr[0] |= 0x0008;
+                    this.sr[0] &= ~0x0003;
+                }
+                this.pc = this.sr[2] & 0xFFFF;
+            }
+
+            readDataMem(phys) {
+                if (phys === 32767) {
+                    return this.inputBuffer.length > 0
+                        ? this.inputBuffer.shift() : 0;
+                }
+                return this.ram[phys] || 0;
+            }
+
+            writeDataMem(phys, data) {
                 data &= 0xFFFF;
-                
-                // console.log(`writePhysMem: address=${address} (0x${address.toString(16)}), data=${data} (0x${data.toString(16)})`);
-                
-                if (address === 32767) {
-                    // Virtual UART output
-                    const char = String.fromCharCode(data & 0xFF);
-                    // console.log(`UART OUTPUT: Writing '${char}' (ASCII ${data & 0xFF}) to UART`);
-                    this.output += char;
-                    // console.log(`UART buffer now: "${this.output}"`);
+                if (phys === 32767) {
+                    this.output += String.fromCharCode(data & 0xFF);
                     this.updateUartOutput();
-                } else if (address >= 32768) {
-                    this.ram[address - 32768] = data;
+                } else {
+                    this.ram[phys] = data;
                 }
             }
 
             signExtend(value, bits) {
                 const sign = 1 << (bits - 1);
                 return (value & (sign - 1)) - (value & sign);
-            }
-
-            handleSysCall() {
-                // Set supervisor mode and interrupt flags
-                this.sr[0] |= 0x0018;  // Set super and soft-int
-                this.sr[0] &= 0xFFF8;  // Reset int enable, freeze, illegal
-                // Jump to interrupt vector
-                this.pc = this.sr[2];
-            }
-
-            handleIllegalInstruction() {
-                this.output += `\nIllegal Instruction at PC: ${this.pc.toString(16)}\n`;
-                this.updateUartOutput();
-                this.halted = true;
             }
 
             addInput(char) {
@@ -1967,7 +2013,7 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
             assemblyResult = assembler.assemble(code);
             
             if (assemblyResult.success) {
-                simulator.loadRom(assemblyResult.rom);
+                simulator.loadRom(assemblyResult.rom, assemblyResult.ram);
                 output.textContent = `Assembly successful!\nCode size: ${assemblyResult.codeSize} words\nSymbols: ${Object.keys(assemblyResult.symbols).length}`;
                 setStatus('Assembly completed successfully', 'success');
                 
@@ -2035,7 +2081,7 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
         function resetSimulator() {
             simulator.reset();
             if (assemblyResult && assemblyResult.success) {
-                simulator.loadRom(assemblyResult.rom);
+                simulator.loadRom(assemblyResult.rom, assemblyResult.ram);
             }
             
             // Clear UART output
@@ -2330,7 +2376,8 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
             const opcode = (instruction & 0xFC00) >> 10;
             const operand1 = (instruction & 0x03E0) >> 5;
             const operand2 = instruction & 0x001F;
-            const shortImm = instruction & 0x03FF;
+            const shortImm = ((instruction & 0x03FF) >= 512)
+                ? (instruction & 0x03FF) - 1024 : (instruction & 0x03FF);
             
             for (const [name, code] of Object.entries(OPCODES)) {
                 if (code === opcode) {
@@ -2347,13 +2394,22 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
                         case 'NOT':
                         case 'SHIFTL':
                         case 'SHIFTR':
+                        case 'ROTATEL':
+                        case 'ROTATER':
+                        case 'SHIFTLC':
+                        case 'SHIFTRC':
+                        case 'ROTATELC':
+                        case 'ROTATERC':
                             return `${name} R${operand1}, R${operand2}`;
+                        case 'SUPERSWAP':
+                            return `SUPERSWAP SR${operand1}, R${operand2}`;
                         case 'JUMPABS':
                         case 'JUMPREL':
                             return `${name} R${operand1}`;
                         case 'JUMPRIMM':
                         case 'JUMPRIMMC':
                         case 'JUMPRIMMZ':
+                        case 'JUMPRIMMO':
                             return `${name} ${shortImm}`;
                         case 'SYSCALL':
                             return 'SYSCALL';
@@ -2397,18 +2453,18 @@ START:
     STORE R3, R0         ; Output newline
     
     ; Test 3: MOVE - Register to register
-    MOVE R6, R4          ; R6 = R4 (5)
-    MOVE R7, R5          ; R7 = R5 (3)
+    MOVE R4, R6          ; R6 = R4 (5)
+    MOVE R5, R7          ; R7 = R5 (3)
     
     ; Test 4: ADD - Addition (2-operand: ADD Ra,Rb means Rb = Ra + Rb)
-    MOVE R8, R7          ; R8 = R7 (3)
+    MOVE R7, R8          ; R8 = R7 (3)
     ADD R6, R8           ; R8 = R6 + R8 (5 + 3 = 8) 
     LOADIMM R1, 56       ; '8'
     STORE R1, R0         ; Output result
     STORE R3, R0         ; Newline
     
     ; Test 5: SUB - Subtraction (2-operand: SUB Ra,Rb means Rb = Ra - Rb)
-    MOVE R9, R7          ; R9 = R7 (3)
+    MOVE R7, R9          ; R9 = R7 (3)
     SUB R6, R9           ; R9 = R6 - R9 (5 - 3 = 2)
     LOADIMM R1, 50       ; '2' 
     STORE R1, R0         ; Output result
@@ -2417,14 +2473,14 @@ START:
     ; Test 6: AND - Bitwise AND (2-operand: AND Ra,Rb means Rb = Ra & Rb)
     LOADIMM R10, 15      ; 0x0F
     LOADIMM R11, 51      ; 0x33  
-    MOVE R12, R11        ; R12 = R11 (0x33)
+    MOVE R11, R12        ; R12 = R11 (0x33)
     AND R10, R12         ; R12 = R10 & R12 (0x0F & 0x33 = 0x03)
     LOADIMM R1, 51       ; '3' (display '3' for the result)
     STORE R1, R0         ; Output result  
     STORE R3, R0         ; Newline
     
     ; Test 7: OR - Bitwise OR (2-operand: OR Ra,Rb means Rb = Ra | Rb)
-    MOVE R13, R11        ; R13 = R11 (0x33)
+    MOVE R11, R13        ; R13 = R11 (0x33)
     OR R10, R13          ; R13 = R10 | R13 (0x0F | 0x33 = 0x3F)
     LOADIMM R1, 63       ; '?' (ASCII 63 = 0x3F)
     STORE R1, R0         ; Output result
@@ -2454,7 +2510,7 @@ START:
     LOADIMM R17, 32768   ; RAM address  
     LOADIMM R18, 42      ; Test value
     STORE R18, R17       ; Store to RAM
-    LOAD R19, R17        ; Load from RAM
+    LOAD R17, R19        ; R19 = Mem[R17]
     LOADIMM R1, 52       ; '4'
     STORE R1, R0         ; Output '4'
     LOADIMM R1, 50       ; '2' 

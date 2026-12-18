@@ -1,15 +1,17 @@
 ; F00 CPU Fibonacci Sequence Generator
-; Calculates and prints first 10 Fibonacci numbers
+; Prints the first 7 Fibonacci numbers (single digits) to the UART:
+;   Fib: 0 1 1 2 3 5 8
+; Operand order reminder: OP Ra,Rb writes Rb (e.g. ADD R1,R2 -> R2=R1+R2,
+; MOVE R1,R2 -> R2=R1).
 
 CODEORG 0
 
 START:	LOADIMM R0,32767	; UART address
-	LOADIMM R1,0		; First Fibonacci number (F0 = 0)
-	LOADIMM R2,1		; Second Fibonacci number (F1 = 1)
-	LOADIMM R3,10		; Counter (how many numbers to generate)
-	LOADIMM R4,0		; Current count
+	LOADIMM R1,0		; a = F0 = 0
+	LOADIMM R2,1		; b = F1 = 1
+	LOADIMM R3,7		; count
 
-	; Print "Fibonacci Sequence:" header
+	; Print "Fib: " header
 	LOADIMM R5,70		; 'F'
 	STORE R5,R0
 	LOADIMM R5,105		; 'i'
@@ -21,42 +23,27 @@ START:	LOADIMM R0,32767	; UART address
 	LOADIMM R5,32		; ' '
 	STORE R5,R0
 
-LOOP:	; Print current Fibonacci number (simplified - just show pattern)
-	ADD R1,R2		; R2 = R1 + R2 (next Fibonacci)
-	MOVE R2,R1		; R1 = previous R2
-	SUB R2,R1		; R2 = current - previous = original R1
-	ADD R1,R2		; R1 = R1 + R2 = new current
-	
-	; Print a digit (simplified)
-	LOADIMM R5,48		; '0' + digit
-	ADD R5,R4		; Add counter as simple digit
-	STORE R5,R0		; Print digit
-	LOADIMM R5,32		; Space
+LOOP:	; Print a as a single digit, then a space
+	LOADIMM R5,48		; '0'
+	ADD R1,R5		; R5 = R1 + R5 = '0' + a
+	STORE R5,R0
+	LOADIMM R5,32		; ' '
 	STORE R5,R0
 
-	; Increment counter
-	LOADIMM R5,1
-	ADD R4,R5		; R5 = R4 + R5 = R4 + 1, store in R5
-	MOVE R5,R4		; R4 = R5
+	; a, b = b, a + b
+	MOVE R1,R6		; R6 = a
+	ADD R2,R6		; R6 = R2 + R6 = a + b
+	MOVE R2,R1		; R1 = b
+	MOVE R6,R2		; R2 = a + b
 
-	; Check if done
-	SUB R3,R4		; R4 = R3 - R4 (remaining count)
-	MOVE R4,R5		; R5 = R4
-	JUMPRIMMZ END		; If zero, we're done
-	
-	; Restore counter (R4 was modified by SUB)
-	SUB R3,R5		; R5 = R3 - R5 = original R4
-	ADD R5,R5		; R5 = R5 + R5 = 2 * R4
-	SUB R3,R5		; R5 = R3 - R5 = R3 - 2*R4
-	SUB R5,R3		; R5 = R5 - R3 = -R4
-	SUB R5,R5		; R5 = 0
-	SUB R5,R4		; R5 = -R4
-	SUB R5,R5		; R5 = 0 - (-R4) = R4 (restored)
-	MOVE R5,R4
-	
+	; count = count - 1; loop until zero
+	LOADIMM R5,1
+	SUB R3,R5		; R5 = R3 - 1 (sets Z when count reaches 0)
+	MOVE R5,R3		; R3 = R5 (MOVE does not affect flags)
+	JUMPRIMMZ END
 	JUMPRIMM LOOP
 
-END:	LOADIMM R5,10		; Newline
+END:	LOADIMM R5,10		; newline
 	STORE R5,R0
 	LOADIMM R5,68		; 'D'
 	STORE R5,R0
@@ -66,5 +53,7 @@ END:	LOADIMM R5,10		; Newline
 	STORE R5,R0
 	LOADIMM R5,101		; 'e'
 	STORE R5,R0
-	
+	LOADIMM R5,10		; newline
+	STORE R5,R0
+
 HALT:	JUMPRIMM HALT		; Infinite loop

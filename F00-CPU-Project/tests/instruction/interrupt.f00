@@ -1,0 +1,23 @@
+; Hardware interrupt entry/return (irq injected by harness).
+        LOADIMM R1,0x8000
+        SUPERSWAP SR1,R1
+        LOADIMM R1,HANDLER
+        SUPERSWAP SR2,R1
+        LOADIMM R1,0x14
+        SUPERSWAP SR0,R1
+        LOADIMM R5,0
+        LOADIMM R11,0
+LOOP:   LOADIMM R6,1
+        ADD R6,R5
+        LOADIMM R7,0
+        SUB R11,R7
+        JUMPRIMMZ LOOP
+HALT:   JUMPRIMM HALT
+HANDLER:
+        LOADIMM R10,0x600D
+        LOADIMM R11,1
+        LOADIMM R7,0x8000
+        LOAD R7,R8
+        LOADIMM R9,0x14
+        SUPERSWAP SR0,R9
+        JUMPABS R8

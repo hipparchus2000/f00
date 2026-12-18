@@ -1,0 +1,20 @@
+; Manual stack in R30, nested call/return with saved return address.
+        LOADIMM R30,0x5000
+        LOADIMM R5,21
+        LOADIMM R29,SUB1
+        LOADIMM R31,RET1
+        JUMPABS R29
+RET1:   MOVE R5,R6
+HALT:   JUMPRIMM HALT
+SUB1:   STORE R31,R30
+        LOADIMM R7,1
+        ADD R7,R30
+        LOADIMM R29,SUB2
+        LOADIMM R31,RET2
+        JUMPABS R29
+RET2:   LOADIMM R7,0xFFFF
+        ADD R7,R30
+        LOAD R30,R31
+        JUMPABS R31
+SUB2:   ADD R5,R5
+        JUMPABS R31

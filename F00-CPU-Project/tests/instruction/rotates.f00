@@ -1,0 +1,15 @@
+; ROTATEL/ROTATER and rotate-through-carry family.
+        LOADIMM R1,0x8001
+        ROTATEL R1,R2
+        ROTATER R1,R3
+        LOADIMM R4,0xFFFF
+        LOADIMM R5,1
+        ADD R4,R5
+        SHIFTLC R1,R6
+        SHIFTRC R1,R7
+        LOADIMM R4,0
+        LOADIMM R5,0
+        ADD R4,R5
+        ROTATELC R1,R8
+        ROTATERC R1,R9
+HALT:   JUMPRIMM HALT

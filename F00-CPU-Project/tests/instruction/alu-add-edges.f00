@@ -1,0 +1,35 @@
+; ADD edge cases: carry, zero, overflow. Results -> R3..R6, flags
+; probed by conditional jumps into R10..R13.
+        LOADIMM R1,0xFFFF
+        LOADIMM R2,1
+        ADD R1,R2
+        MOVE R2,R3
+        JUMPRIMMC C1
+        LOADIMM R10,0
+        JUMPRIMM Z1
+C1:     LOADIMM R10,1
+Z1:     JUMPRIMMZ Z2
+        LOADIMM R11,0
+        JUMPRIMM OV1
+Z2:     LOADIMM R11,1
+OV1:    LOADIMM R1,0x7FFF
+        LOADIMM R2,1
+        ADD R1,R2
+        MOVE R2,R4
+        JUMPRIMMO OV2
+        LOADIMM R12,0
+        JUMPRIMM NEG
+OV2:    LOADIMM R12,1
+NEG:    LOADIMM R1,0x8000
+        LOADIMM R2,0x8000
+        ADD R1,R2
+        MOVE R2,R5
+        LOADIMM R1,0
+        LOADIMM R2,0
+        ADD R1,R2
+        MOVE R2,R6
+        JUMPRIMMZ Z3
+        LOADIMM R13,0
+        JUMPRIMM HALT
+Z3:     LOADIMM R13,1
+HALT:   JUMPRIMM HALT

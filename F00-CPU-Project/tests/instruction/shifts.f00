@@ -1,0 +1,19 @@
+; SHIFTL/SHIFTR carry-out and zero.
+        LOADIMM R1,0x8001
+        SHIFTL R1,R2
+        JUMPRIMMC C1
+        LOADIMM R10,0
+        JUMPRIMM SR
+C1:     LOADIMM R10,1
+SR:     SHIFTR R1,R3
+        JUMPRIMMC C2
+        LOADIMM R11,0
+        JUMPRIMM ZT
+C2:     LOADIMM R11,1
+ZT:     LOADIMM R4,0x8000
+        SHIFTL R4,R5
+        JUMPRIMMZ Z1
+        LOADIMM R12,0
+        JUMPRIMM HALT
+Z1:     LOADIMM R12,1
+HALT:   JUMPRIMM HALT

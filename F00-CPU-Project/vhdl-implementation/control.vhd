@@ -334,7 +334,7 @@ begin
         end if;
     end process;
     
-    -- NOTE: control wrapper only. Datapath/ALU/register file/MMU do not
-    -- exist in this tree yet; see DESIGN-DECISIONS.md (18 Dec 2026).
+    -- NOTE: legacy wrapper kept for reference. The complete CPU is
+    -- f00_cpu.vhd (ISM + datapath); see DESIGN-DECISIONS.md.
     
 end control_arch;

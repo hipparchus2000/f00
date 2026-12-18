@@ -1,0 +1,524 @@
+; monitor.f00 - a small monitor / DOS for the f00.
+;
+; Boot: prints a banner and the prompt "F00> ". Each input line is
+; echoed. The command is the first non-space letter of the line
+; (lower case accepted); the rest of the line is ignored.
+;   H  help            D  dir (names of the built-in programs;
+;                         names only - they are not in ROM to run)
+;   L  load: read whitespace-separated hex words from the UART
+;      into memory at 0x2000, terminated by '.' . Example:
+;        4000 7FFF 4020 004B 0420 43A0 0010 17A0 .
+;      (that program prints K and returns, see below). Words wrap
+;      modulo 0x10000; non-hex, non-space characters other than
+;      the terminating '.' are ignored. Input is echoed.
+;   R  run the loaded program: jump to 0x2000. With nothing
+;      loaded it prints NO PROGRAM instead.
+;   Q  quit (halt).    Anything else prints '?'.
+;   An empty line just re-prompts.
+;
+; Loaded-program contract:
+;   * Entry at 0x2000. R0 = 0x7FFF (UART) on entry; other
+;     registers are unspecified.
+;   * Return to the monitor by jumping to the re-entry address
+;     0x0010 (16 decimal):  LOADIMM R29,16 / JUMPABS R29.
+;     Re-entry restores R0, prints a newline and the prompt.
+;   * L/R assume a unified code/data backing memory (the SoC
+;     provides it): words STOREd by L must be fetchable as code
+;     by R. On a strict Harvard build with separate memories,
+;     L still stores and R still jumps, but the loaded words
+;     will not be what is fetched - that needs SoC support.
+;   * Do not write below 0x2000 except the UART at 0x7FFF:
+;     monitor code is at 0x0000-0x0FFF, its strings/variables
+;     at 0x1000+. Loaded code lives at 0x2000; use 0x3000+ for
+;     its data if it needs any.
+; State: R10 load pointer, R11 hex value being built,
+; R12 hex digits seen, R13 current char, R14 words loaded,
+; R15 command letter. Variables LOADED_FLAG / LOADED_COUNT are
+; in data memory so they survive a loaded program that only
+; clobbers registers (provided it honours the contract above).
+;
+; Register convention (all programs in this folder):
+;   R0 = 0x7FFF UART address, always.  R26/R27 = scratch.
+;   R29 = subroutine/goto target, R30 = return address.
+;   R28/R25 = saved return address for nested calls (where used).
+;   State lives in R10-R24. PRINT/GETC are leaf subroutines.
+; Data strings are WORD byte values in data memory from
+; 0x1000, zero-terminated. The assembler gives a label before
+; WORD the current code PC, so each data item is preceded by
+; CODEORG <its data address> to make the label usable with
+; LOADIMM. WORD itself writes to data memory (DATAORG pointer).
+
+DATAORG 4096            ; data image starts at 0x1000
+CODEORG 4096          ; label value = data address (see header)
+MSG_BANNER: WORD 70   ; "F00 MONITOR\nH FOR HELP\n"
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 32   ; space
+        WORD 77   ; 'M'
+        WORD 79   ; 'O'
+        WORD 78   ; 'N'
+        WORD 73   ; 'I'
+        WORD 84   ; 'T'
+        WORD 79   ; 'O'
+        WORD 82   ; 'R'
+        WORD 10   ; newline
+        WORD 72   ; 'H'
+        WORD 32   ; space
+        WORD 70   ; 'F'
+        WORD 79   ; 'O'
+        WORD 82   ; 'R'
+        WORD 32   ; space
+        WORD 72   ; 'H'
+        WORD 69   ; 'E'
+        WORD 76   ; 'L'
+        WORD 80   ; 'P'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4120          ; label value = data address (see header)
+MSG_PROMPT: WORD 70   ; "F00> "
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 62   ; '>'
+        WORD 32   ; space
+        WORD 0   ; terminator
+CODEORG 4126          ; label value = data address (see header)
+MSG_HELP: WORD 72   ; "H HELP\nD DIR\nL LOAD HEX TO 2000, . ENDS\nR RUN 2000\nQ QUIT\n"
+        WORD 32   ; space
+        WORD 72   ; 'H'
+        WORD 69   ; 'E'
+        WORD 76   ; 'L'
+        WORD 80   ; 'P'
+        WORD 10   ; newline
+        WORD 68   ; 'D'
+        WORD 32   ; space
+        WORD 68   ; 'D'
+        WORD 73   ; 'I'
+        WORD 82   ; 'R'
+        WORD 10   ; newline
+        WORD 76   ; 'L'
+        WORD 32   ; space
+        WORD 76   ; 'L'
+        WORD 79   ; 'O'
+        WORD 65   ; 'A'
+        WORD 68   ; 'D'
+        WORD 32   ; space
+        WORD 72   ; 'H'
+        WORD 69   ; 'E'
+        WORD 88   ; 'X'
+        WORD 32   ; space
+        WORD 84   ; 'T'
+        WORD 79   ; 'O'
+        WORD 32   ; space
+        WORD 50   ; '4'
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 44   ; ','
+        WORD 32   ; space
+        WORD 46   ; '.'
+        WORD 32   ; space
+        WORD 69   ; 'E'
+        WORD 78   ; 'N'
+        WORD 68   ; 'D'
+        WORD 83   ; 'S'
+        WORD 10   ; newline
+        WORD 82   ; 'R'
+        WORD 32   ; space
+        WORD 82   ; 'R'
+        WORD 85   ; 'U'
+        WORD 78   ; 'N'
+        WORD 32   ; space
+        WORD 50   ; '4'
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 10   ; newline
+        WORD 81   ; 'Q'
+        WORD 32   ; space
+        WORD 81   ; 'Q'
+        WORD 85   ; 'U'
+        WORD 73   ; 'I'
+        WORD 84   ; 'T'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4185          ; label value = data address (see header)
+MSG_DIR: WORD 72   ; "HANGMAN\nGUESS\nWUMPUS\nQUIZ\nBANNER\nMONITOR\n"
+        WORD 65   ; 'A'
+        WORD 78   ; 'N'
+        WORD 71   ; 'G'
+        WORD 77   ; 'M'
+        WORD 65   ; 'A'
+        WORD 78   ; 'N'
+        WORD 10   ; newline
+        WORD 71   ; 'G'
+        WORD 85   ; 'U'
+        WORD 69   ; 'E'
+        WORD 83   ; 'S'
+        WORD 83   ; 'S'
+        WORD 10   ; newline
+        WORD 87   ; 'W'
+        WORD 85   ; 'U'
+        WORD 77   ; 'M'
+        WORD 80   ; 'P'
+        WORD 85   ; 'U'
+        WORD 83   ; 'S'
+        WORD 10   ; newline
+        WORD 81   ; 'Q'
+        WORD 85   ; 'U'
+        WORD 73   ; 'I'
+        WORD 90   ; 'Z'
+        WORD 10   ; newline
+        WORD 66   ; 'B'
+        WORD 65   ; 'A'
+        WORD 78   ; 'N'
+        WORD 78   ; 'N'
+        WORD 69   ; 'E'
+        WORD 82   ; 'R'
+        WORD 10   ; newline
+        WORD 77   ; 'M'
+        WORD 79   ; 'O'
+        WORD 78   ; 'N'
+        WORD 73   ; 'I'
+        WORD 84   ; 'T'
+        WORD 79   ; 'O'
+        WORD 82   ; 'R'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4227          ; label value = data address (see header)
+MSG_LOAD: WORD 83   ; "SEND HEX WORDS, . ENDS\n"
+        WORD 69   ; 'E'
+        WORD 78   ; 'N'
+        WORD 68   ; 'D'
+        WORD 32   ; space
+        WORD 72   ; 'H'
+        WORD 69   ; 'E'
+        WORD 88   ; 'X'
+        WORD 32   ; space
+        WORD 87   ; 'W'
+        WORD 79   ; 'O'
+        WORD 82   ; 'R'
+        WORD 68   ; 'D'
+        WORD 83   ; 'S'
+        WORD 44   ; ','
+        WORD 32   ; space
+        WORD 46   ; '.'
+        WORD 32   ; space
+        WORD 69   ; 'E'
+        WORD 78   ; 'N'
+        WORD 68   ; 'D'
+        WORD 83   ; 'S'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4251          ; label value = data address (see header)
+MSG_LOADED: WORD 76   ; "LOADED\n"
+        WORD 79   ; 'O'
+        WORD 65   ; 'A'
+        WORD 68   ; 'D'
+        WORD 69   ; 'E'
+        WORD 68   ; 'D'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4259          ; label value = data address (see header)
+MSG_NOPROG: WORD 78   ; "NO PROGRAM\n"
+        WORD 79   ; 'O'
+        WORD 32   ; space
+        WORD 80   ; 'P'
+        WORD 82   ; 'R'
+        WORD 79   ; 'O'
+        WORD 71   ; 'G'
+        WORD 82   ; 'R'
+        WORD 65   ; 'A'
+        WORD 77   ; 'M'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4271          ; label value = data address (see header)
+MSG_BYE: WORD 66   ; "BYE\n"
+        WORD 89   ; 'Y'
+        WORD 69   ; 'E'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4276          ; label value = data address (see header)
+MSG_WHAT: WORD 63   ; "?\n"
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4279
+LOADED_FLAG: WORD 0   ; 1 once L has loaded at least one word
+CODEORG 4280
+LOADED_COUNT: WORD 0   ; words loaded by the last L
+
+; ---- code ----
+CODEORG 0
+BOOT:
+        LOADIMM R0,32767      ; R0 = UART
+        LOADIMM R29,START     ; boot: jump over the re-entry slot
+        JUMPABS R29
+CODEORG 16              ; re-entry address 0x0010, fixed by contract
+REENTRY:   ; loaded programs return here
+        LOADIMM R0,32767      ; restore UART pointer
+        LOADIMM R1,10         ; putc newline
+        STORE R1,R0
+        LOADIMM R29,PROMPT    ; goto PROMPT
+        JUMPABS R29
+START:
+        LOADIMM R0,32767
+        LOADIMM R1,MSG_BANNER ; print MSG_BANNER
+        LOADIMM R30,RET_1     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_1:
+PROMPT:
+        LOADIMM R1,MSG_PROMPT ; print MSG_PROMPT
+        LOADIMM R30,RET_2     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_2:
+        LOADIMM R15,0         ; command letter, 0 = none yet
+LINE_LOOP:
+        LOADIMM R30,RET_3     ; call GETC
+        LOADIMM R29,GETC
+        JUMPABS R29
+RET_3:
+        MOVE R1,R13           ; R13 = char
+        STORE R13,R0          ; echo
+        LOADIMM R26,10
+        SUB R13,R26           ; R26=R13-10: Z if equal, C if R13<10
+        JUMPRIMMZ LINE_DONE
+        LOADIMM R26,13
+        SUB R13,R26           ; R26=R13-13: Z if equal, C if R13<13
+        JUMPRIMMZ LINE_DONE
+        LOADIMM R26,0
+        SUB R15,R26           ; Z set if R15 is zero
+        JUMPRIMMZ LINE_FIRST
+        JUMPRIMM LINE_LOOP    ; rest of line ignored
+LINE_FIRST:
+        LOADIMM R26,32
+        SUB R13,R26           ; R26=R13-32: Z if equal, C if R13<32
+        JUMPRIMMZ LINE_LOOP   ; skip leading spaces
+        MOVE R13,R15          ; remember first non-space char
+        JUMPRIMM LINE_LOOP
+LINE_DONE:
+        LOADIMM R26,0
+        SUB R15,R26           ; Z set if R15 is zero
+        JUMPRIMMZ PROMPT      ; empty line: re-prompt
+        LOADIMM R26,97
+        SUB R15,R26           ; R26=R15-97: Z if equal, C if R15<97
+        JUMPRIMMC DISPATCH
+        LOADIMM R26,123
+        SUB R15,R26           ; R26=R15-123: Z if equal, C if R15<123
+        JUMPRIMMC TO_UPPER
+        JUMPRIMM DISPATCH
+TO_UPPER:
+        LOADIMM R26,32
+        SUB R15,R26
+        MOVE R26,R15
+DISPATCH:
+        LOADIMM R26,72
+        SUB R15,R26           ; R26=R15-72: Z if equal, C if R15<72
+        JUMPRIMMZ CMD_HELP
+        LOADIMM R26,68
+        SUB R15,R26           ; R26=R15-68: Z if equal, C if R15<68
+        JUMPRIMMZ CMD_DIR
+        LOADIMM R26,76
+        SUB R15,R26           ; R26=R15-76: Z if equal, C if R15<76
+        JUMPRIMMZ CMD_LOAD
+        LOADIMM R26,82
+        SUB R15,R26           ; R26=R15-82: Z if equal, C if R15<82
+        JUMPRIMMZ CMD_RUN
+        LOADIMM R26,81
+        SUB R15,R26           ; R26=R15-81: Z if equal, C if R15<81
+        JUMPRIMMZ CMD_QUIT
+        LOADIMM R1,MSG_WHAT   ; print MSG_WHAT
+        LOADIMM R30,RET_4     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_4:
+        LOADIMM R29,PROMPT    ; goto PROMPT
+        JUMPABS R29
+CMD_HELP:
+        LOADIMM R1,MSG_HELP   ; print MSG_HELP
+        LOADIMM R30,RET_5     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_5:
+        LOADIMM R29,PROMPT    ; goto PROMPT
+        JUMPABS R29
+CMD_DIR:
+        LOADIMM R1,MSG_DIR    ; print MSG_DIR
+        LOADIMM R30,RET_6     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_6:
+        LOADIMM R29,PROMPT    ; goto PROMPT
+        JUMPABS R29
+CMD_QUIT:
+        LOADIMM R1,MSG_BYE    ; print MSG_BYE
+        LOADIMM R30,RET_7     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_7:
+        LOADIMM R29,HALT      ; goto HALT
+        JUMPABS R29
+CMD_RUN:
+        LOADIMM R1,LOADED_FLAG
+        LOAD R1,R2
+        LOADIMM R26,0
+        SUB R2,R26            ; Z set if R2 is zero
+        JUMPRIMMZ RUN_NONE
+        LOADIMM R0,32767      ; ensure UART pointer for loaded program
+        LOADIMM R29,8192     ; 0x2000
+        JUMPABS R29           ; run loaded program
+RUN_NONE:
+        LOADIMM R1,MSG_NOPROG ; print MSG_NOPROG
+        LOADIMM R30,RET_8     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_8:
+        LOADIMM R29,PROMPT    ; goto PROMPT
+        JUMPABS R29
+CMD_LOAD:
+        LOADIMM R1,MSG_LOAD   ; print MSG_LOAD
+        LOADIMM R30,RET_9     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_9:
+        LOADIMM R10,8192     ; load pointer = 0x2000
+        LOADIMM R11,0         ; value = 0
+        LOADIMM R12,0         ; digits = 0
+        LOADIMM R14,0         ; words = 0
+LOAD_LOOP:
+        LOADIMM R30,RET_10    ; call GETC
+        LOADIMM R29,GETC
+        JUMPABS R29
+RET_10:
+        MOVE R1,R13
+        STORE R13,R0          ; echo
+        LOADIMM R26,46
+        SUB R13,R26           ; R26=R13-46: Z if equal, C if R13<46
+        JUMPRIMMZ LOAD_END
+        LOADIMM R26,32
+        SUB R13,R26           ; R26=R13-32: Z if equal, C if R13<32
+        JUMPRIMMZ LOAD_SEP
+        LOADIMM R26,10
+        SUB R13,R26           ; R26=R13-10: Z if equal, C if R13<10
+        JUMPRIMMZ LOAD_SEP
+        LOADIMM R26,13
+        SUB R13,R26           ; R26=R13-13: Z if equal, C if R13<13
+        JUMPRIMMZ LOAD_SEP
+        LOADIMM R26,9
+        SUB R13,R26           ; R26=R13-9: Z if equal, C if R13<9
+        JUMPRIMMZ LOAD_SEP    ; tab
+        LOADIMM R26,48
+        SUB R13,R26           ; C if below '0'
+        JUMPRIMMC LOAD_LOOP   ; ignore other chars
+        LOADIMM R26,58
+        SUB R13,R26           ; C if '0'..'9'
+        JUMPRIMMC HEX_DIGIT
+        LOADIMM R26,65
+        SUB R13,R26           ; R26=R13-65: Z if equal, C if R13<65
+        JUMPRIMMC LOAD_LOOP
+        LOADIMM R26,71
+        SUB R13,R26           ; C if 'A'..'F'
+        JUMPRIMMC HEX_UPPER
+        LOADIMM R26,97
+        SUB R13,R26           ; R26=R13-97: Z if equal, C if R13<97
+        JUMPRIMMC LOAD_LOOP
+        LOADIMM R26,103
+        SUB R13,R26           ; C if 'a'..'f'
+        JUMPRIMMC HEX_LOWER
+        JUMPRIMM LOAD_LOOP    ; ignore
+HEX_DIGIT:
+        LOADIMM R26,48
+        SUB R13,R26
+        MOVE R26,R13
+        LOADIMM R29,HEX_ADD   ; goto HEX_ADD
+        JUMPABS R29
+HEX_UPPER:
+        LOADIMM R26,55
+        SUB R13,R26
+        MOVE R26,R13
+        LOADIMM R29,HEX_ADD   ; goto HEX_ADD
+        JUMPABS R29
+HEX_LOWER:
+        LOADIMM R26,87
+        SUB R13,R26
+        MOVE R26,R13
+HEX_ADD:
+        SHIFTL R11,R11        ; value = value*16 (4 shifts)
+        SHIFTL R11,R11        ; value = value*16 (4 shifts)
+        SHIFTL R11,R11        ; value = value*16 (4 shifts)
+        SHIFTL R11,R11        ; value = value*16 (4 shifts)
+        ADD R13,R11           ; value = value*16 + digit
+        LOADIMM R27,1
+        ADD R27,R12           ; R12 = R12+1 (clobbers R27, flags)
+        LOADIMM R29,LOAD_LOOP ; goto LOAD_LOOP
+        JUMPABS R29
+LOAD_SEP:
+        LOADIMM R26,0
+        SUB R12,R26           ; Z set if R12 is zero
+        JUMPRIMMZ LOAD_LOOP   ; no pending word
+        STORE R11,R10         ; Mem[ptr] = value
+        LOADIMM R27,1
+        ADD R27,R10           ; R10 = R10+1 (clobbers R27, flags)
+        LOADIMM R27,1
+        ADD R27,R14           ; R14 = R14+1 (clobbers R27, flags)
+        LOADIMM R11,0
+        LOADIMM R12,0
+        LOADIMM R29,LOAD_LOOP ; goto LOAD_LOOP
+        JUMPABS R29
+LOAD_END:
+        LOADIMM R26,0
+        SUB R12,R26           ; Z set if R12 is zero
+        JUMPRIMMZ LOAD_FINISH ; no pending word
+        STORE R11,R10
+        LOADIMM R27,1
+        ADD R27,R10           ; R10 = R10+1 (clobbers R27, flags)
+        LOADIMM R27,1
+        ADD R27,R14           ; R14 = R14+1 (clobbers R27, flags)
+LOAD_FINISH:
+        LOADIMM R1,LOADED_COUNT
+        STORE R14,R1          ; record count
+        LOADIMM R26,0
+        SUB R14,R26           ; Z set if R14 is zero
+        JUMPRIMMZ LOAD_EMPTY
+        LOADIMM R1,LOADED_FLAG
+        LOADIMM R2,1
+        STORE R2,R1           ; loaded = 1
+LOAD_EMPTY:
+        LOADIMM R1,10         ; putc newline
+        STORE R1,R0
+        LOADIMM R1,MSG_LOADED ; print MSG_LOADED
+        LOADIMM R30,RET_11    ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_11:
+        LOADIMM R29,PROMPT    ; goto PROMPT
+        JUMPABS R29
+
+HALT:
+        JUMPRIMM HALT         ; halt: self-jump
+
+; PRINT: R1 = data address of zero-terminated byte string.
+; Clobbers R1,R2,R26,R27. Leaf (no nested call).
+PRINT:
+        LOAD R1,R2            ; R2 = Mem[R1]
+        LOADIMM R26,0
+        SUB R2,R26            ; Z set if R2 is zero
+        JUMPRIMMZ PRINT_DONE
+        STORE R2,R0           ; UART out
+        LOADIMM R27,1
+        ADD R27,R1            ; R1 = R1+1 (clobbers R27, flags)
+        JUMPRIMM PRINT
+PRINT_DONE:
+        JUMPABS R30           ; return
+
+; GETC: poll UART, return byte in R1. Clobbers R26. Leaf.
+GETC:
+        LOAD R0,R1            ; UART in, 0 = none yet
+        LOADIMM R26,0
+        SUB R1,R26            ; Z set if R1 is zero
+        JUMPRIMMZ GETC        ; keep polling
+        JUMPABS R30           ; return
+
+; Load area marker (no code emitted): R jumps to 0x2000.
+CODEORG 8192
+LOADAREA:

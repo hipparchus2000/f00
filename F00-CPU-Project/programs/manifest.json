@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "note": "Per program: source, entry/data_org addresses, primary test input and exact expected UART output, plus all tests. tools/build_programs.py assembles each program, writes programs/images/<name>.hex (and <name>.data.hex), and verifies every test on the golden model. Monitor tests run with unified_memory: one shared backing list for code and data. Monitor re-entry is 0x0010, load address 0x2000.",
+  "budget": {
+    "code_words": 65536,
+    "data_words": 65536,
+    "total_words": 131072,
+    "total_bytes": 262144
+  },
+  "programs": [
+    {
+      "name": "hangman",
+      "source": "programs/hangman.f00",
+      "description": "Playable hangman, word APPLE, six wrong guesses lose.",
+      "entry": 0,
+      "entry_hex": "0x0000",
+      "data_org": 4096,
+      "data_org_hex": "0x1000",
+      "unified_memory": false,
+      "input": "XAPLE",
+      "expected_output": "HANGMAN\nWORD: _ _ _ _ _  WRONG: 0\nGUESS: X\nMISS\nWORD: _ _ _ _ _  WRONG: 1\nGUESS: A\nHIT\nWORD: A _ _ _ _  WRONG: 1\nGUESS: P\nHIT\nWORD: A P P _ _  WRONG: 1\nGUESS: L\nHIT\nWORD: A P P L _  WRONG: 1\nGUESS: E\nHIT\nYOU WIN\nWORD WAS APPLE\n",
+      "tests": [
+        {
+          "name": "win-1-wrong",
+          "input": "XAPLE",
+          "expected_output": "HANGMAN\nWORD: _ _ _ _ _  WRONG: 0\nGUESS: X\nMISS\nWORD: _ _ _ _ _  WRONG: 1\nGUESS: A\nHIT\nWORD: A _ _ _ _  WRONG: 1\nGUESS: P\nHIT\nWORD: A P P _ _  WRONG: 1\nGUESS: L\nHIT\nWORD: A P P L _  WRONG: 1\nGUESS: E\nHIT\nYOU WIN\nWORD WAS APPLE\n"
+        },
+        {
+          "name": "lose",
+          "input": "BCDFGH",
+          "expected_output": "HANGMAN\nWORD: _ _ _ _ _  WRONG: 0\nGUESS: B\nMISS\nWORD: _ _ _ _ _  WRONG: 1\nGUESS: C\nMISS\nWORD: _ _ _ _ _  WRONG: 2\nGUESS: D\nMISS\nWORD: _ _ _ _ _  WRONG: 3\nGUESS: F\nMISS\nWORD: _ _ _ _ _  WRONG: 4\nGUESS: G\nMISS\nWORD: _ _ _ _ _  WRONG: 5\nGUESS: H\nMISS\nYOU LOSE\nWORD WAS APPLE\n"
+        },
+        {
+          "name": "lowercase-newlines",
+          "input": "x\na\np\nl\ne\n",
+          "expected_output": "HANGMAN\nWORD: _ _ _ _ _  WRONG: 0\nGUESS: X\nMISS\nWORD: _ _ _ _ _  WRONG: 1\nGUESS: A\nHIT\nWORD: A _ _ _ _  WRONG: 1\nGUESS: P\nHIT\nWORD: A P P _ _  WRONG: 1\nGUESS: L\nHIT\nWORD: A P P L _  WRONG: 1\nGUESS: E\nHIT\nYOU WIN\nWORD WAS APPLE\n"
+        }
+      ]
+    },
+    {
+      "name": "guess",
+      "source": "programs/guess.f00",
+      "description": "Guess the number (secret 42), two-digit decimal input.",
+      "entry": 0,
+      "entry_hex": "0x0000",
+      "data_org": 4096,
+      "data_org_hex": "0x1000",
+      "unified_memory": false,
+      "input": "50\n30\n42\n",
+      "expected_output": "GUESS THE NUMBER 1-99\nGUESS: 50\nHIGH\nGUESS: 30\nLOW\nGUESS: 42\nCORRECT\n",
+      "tests": [
+        {
+          "name": "high-low-correct",
+          "input": "50\n30\n42\n",
+          "expected_output": "GUESS THE NUMBER 1-99\nGUESS: 50\nHIGH\nGUESS: 30\nLOW\nGUESS: 42\nCORRECT\n"
+        }
+      ]
+    },
+    {
+      "name": "wumpus",
+      "source": "programs/wumpus.f00",
+      "description": "Wumpus-lite: rooms 1-5 in a line, player 1, wumpus 4, pit 5, 3 arrows.",
+      "entry": 0,
+      "entry_hex": "0x0000",
+      "data_org": 4096,
+      "data_org_hex": "0x1000",
+      "unified_memory": false,
+      "input": "RRSR",
+      "expected_output": "WUMPUS LITE\nROOMS 1-5 IN A LINE\nROOM 1\nMOVE L/R/S: R\nROOM 2\nMOVE L/R/S: R\nROOM 3\nYOU SMELL A WUMPUS\nMOVE L/R/S: S\nSHOOT L/R: R\nYOU SHOT THE WUMPUS - YOU WIN\n",
+      "tests": [
+        {
+          "name": "win",
+          "input": "RRSR",
+          "expected_output": "WUMPUS LITE\nROOMS 1-5 IN A LINE\nROOM 1\nMOVE L/R/S: R\nROOM 2\nMOVE L/R/S: R\nROOM 3\nYOU SMELL A WUMPUS\nMOVE L/R/S: S\nSHOOT L/R: R\nYOU SHOT THE WUMPUS - YOU WIN\n"
+        },
+        {
+          "name": "eaten",
+          "input": "RRR",
+          "expected_output": "WUMPUS LITE\nROOMS 1-5 IN A LINE\nROOM 1\nMOVE L/R/S: R\nROOM 2\nMOVE L/R/S: R\nROOM 3\nYOU SMELL A WUMPUS\nMOVE L/R/S: R\nTHE WUMPUS GOT YOU - YOU LOSE\n"
+        },
+        {
+          "name": "wall-miss-win",
+          "input": "LRSLRSR",
+          "expected_output": "WUMPUS LITE\nROOMS 1-5 IN A LINE\nROOM 1\nMOVE L/R/S: L\nWALL\nROOM 1\nMOVE L/R/S: R\nROOM 2\nMOVE L/R/S: S\nSHOOT L/R: L\nMISS\nROOM 2\nMOVE L/R/S: R\nROOM 3\nYOU SMELL A WUMPUS\nMOVE L/R/S: S\nSHOOT L/R: R\nYOU SHOT THE WUMPUS - YOU WIN\n"
+        }
+      ]
+    },
+    {
+      "name": "quiz",
+      "source": "programs/quiz.f00",
+      "description": "Arithmetic quiz: 7+5, 9-4, 6*7, two-digit answers.",
+      "entry": 0,
+      "entry_hex": "0x0000",
+      "data_org": 4096,
+      "data_org_hex": "0x1000",
+      "unified_memory": false,
+      "input": "12\n05\n41\n",
+      "expected_output": "ARITHMETIC QUIZ\n7+5= 12\nCORRECT\n9-4= 05\nCORRECT\n6*7= 41\nWRONG\nSCORE 2/3\n",
+      "tests": [
+        {
+          "name": "two-of-three",
+          "input": "12\n05\n41\n",
+          "expected_output": "ARITHMETIC QUIZ\n7+5= 12\nCORRECT\n9-4= 05\nCORRECT\n6*7= 41\nWRONG\nSCORE 2/3\n"
+        },
+        {
+          "name": "three-of-three",
+          "input": "12\n05\n42\n",
+          "expected_output": "ARITHMETIC QUIZ\n7+5= 12\nCORRECT\n9-4= 05\nCORRECT\n6*7= 42\nCORRECT\nSCORE 3/3\n"
+        }
+      ]
+    },
+    {
+      "name": "banner",
+      "source": "programs/banner.f00",
+      "description": "Prints a big F00 banner and halts. No input.",
+      "entry": 0,
+      "entry_hex": "0x0000",
+      "data_org": 4096,
+      "data_org_hex": "0x1000",
+      "unified_memory": false,
+      "input": "",
+      "expected_output": "FFFFF  0000   0000\nF     0    0 0    0\nFFFF  0    0 0    0\nF     0    0 0    0\nF      0000   0000\n",
+      "tests": [
+        {
+          "name": "banner",
+          "input": "",
+          "expected_output": "FFFFF  0000   0000\nF     0    0 0    0\nFFFF  0    0 0    0\nF     0    0 0    0\nF      0000   0000\n"
+        }
+      ]
+    },
+    {
+      "name": "monitor",
+      "source": "programs/monitor.f00",
+      "description": "Monitor/DOS: H help, D dir, L load hex to 0x2000, R run, Q quit. Loaded programs return by jumping to re-entry 0x0010. Test loads an 8-word program that prints K and returns.",
+      "entry": 0,
+      "entry_hex": "0x0000",
+      "data_org": 4096,
+      "data_org_hex": "0x1000",
+      "unified_memory": true,
+      "input": "H\nD\nR\nZ\n\nL\n4000 7FFF 4020 004B 0420 43A0 0010 17A0 .\nR\nQ\n",
+      "expected_output": "F00 MONITOR\nH FOR HELP\nF00> H\nH HELP\nD DIR\nL LOAD HEX TO 2000, . ENDS\nR RUN 2000\nQ QUIT\nF00> D\nHANGMAN\nGUESS\nWUMPUS\nQUIZ\nBANNER\nMONITOR\nF00> R\nNO PROGRAM\nF00> Z\n?\nF00> \nF00> L\nSEND HEX WORDS, . ENDS\n4000 7FFF 4020 004B 0420 43A0 0010 17A0 .\nLOADED\nF00> \nF00> R\nK\nF00> Q\nBYE\n",
+      "tests": [
+        {
+          "name": "help-dir-load-run",
+          "input": "H\nD\nR\nZ\n\nL\n4000 7FFF 4020 004B 0420 43A0 0010 17A0 .\nR\nQ\n",
+          "expected_output": "F00 MONITOR\nH FOR HELP\nF00> H\nH HELP\nD DIR\nL LOAD HEX TO 2000, . ENDS\nR RUN 2000\nQ QUIT\nF00> D\nHANGMAN\nGUESS\nWUMPUS\nQUIZ\nBANNER\nMONITOR\nF00> R\nNO PROGRAM\nF00> Z\n?\nF00> \nF00> L\nSEND HEX WORDS, . ENDS\n4000 7FFF 4020 004B 0420 43A0 0010 17A0 .\nLOADED\nF00> \nF00> R\nK\nF00> Q\nBYE\n"
+        },
+        {
+          "name": "lowercase",
+          "input": "l\n4000 7fff 4020 004b 0420 43a0 0010 17a0 .\nr\nq\n",
+          "expected_output": "F00 MONITOR\nH FOR HELP\nF00> l\nSEND HEX WORDS, . ENDS\n4000 7fff 4020 004b 0420 43a0 0010 17a0 .\nLOADED\nF00> \nF00> r\nK\nF00> q\nBYE\n"
+        }
+      ],
+      "reentry": 16,
+      "reentry_hex": "0x0010",
+      "reentry_symbol": "REENTRY",
+      "load_address": 8192,
+      "load_address_hex": "0x2000",
+      "load_address_symbol": "LOADAREA"
+    }
+  ]
+}

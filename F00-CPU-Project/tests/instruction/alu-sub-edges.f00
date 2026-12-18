@@ -1,0 +1,26 @@
+; SUB edge cases: borrow (carry), zero, overflow.
+        LOADIMM R1,0
+        LOADIMM R2,1
+        SUB R1,R2
+        MOVE R2,R3
+        JUMPRIMMC C1
+        LOADIMM R10,0
+        JUMPRIMM EQ
+C1:     LOADIMM R10,1
+EQ:     LOADIMM R1,42
+        LOADIMM R2,42
+        SUB R1,R2
+        MOVE R2,R4
+        JUMPRIMMZ Z1
+        LOADIMM R11,0
+        JUMPRIMM OV
+Z1:     LOADIMM R11,1
+OV:     LOADIMM R1,0x8000
+        LOADIMM R2,1
+        SUB R1,R2
+        MOVE R2,R5
+        JUMPRIMMO OV2
+        LOADIMM R12,0
+        JUMPRIMM HALT
+OV2:    LOADIMM R12,1
+HALT:   JUMPRIMM HALT

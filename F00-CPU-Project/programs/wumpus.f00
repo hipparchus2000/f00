@@ -1,0 +1,490 @@
+; wumpus.f00 - wumpus-lite: five rooms in a line, 1-2-3-4-5.
+; Deterministic layout (no randomness on this CPU yet):
+;   player starts in room 1, wumpus in room 4, pit in room 5.
+; Commands (one letter, lower case accepted, echoed):
+;   L  move left (room number -1)    R  move right (+1)
+;   S  shoot into an adjacent room, then give direction L or R.
+; You have 3 arrows. Entering the wumpus room or the pit loses;
+; shooting the wumpus wins; running out of arrows loses.
+; A smell warning is printed in room 3 (next to the wumpus).
+; Test: R R S R wins.  Test: R R R walks into the wumpus and loses.
+; State: R10 player room, R11 arrows left, R12 target room.
+;
+; Register convention (all programs in this folder):
+;   R0 = 0x7FFF UART address, always.  R26/R27 = scratch.
+;   R29 = subroutine/goto target, R30 = return address.
+;   R28/R25 = saved return address for nested calls (where used).
+;   State lives in R10-R24. PRINT/GETC are leaf subroutines.
+; Data strings are WORD byte values in data memory from
+; 0x1000, zero-terminated. The assembler gives a label before
+; WORD the current code PC, so each data item is preceded by
+; CODEORG <its data address> to make the label usable with
+; LOADIMM. WORD itself writes to data memory (DATAORG pointer).
+
+DATAORG 4096            ; data image starts at 0x1000
+CODEORG 4096          ; label value = data address (see header)
+MSG_BANNER: WORD 87   ; "WUMPUS LITE\nROOMS 1-5 IN A LINE\n"
+        WORD 85   ; 'U'
+        WORD 77   ; 'M'
+        WORD 80   ; 'P'
+        WORD 85   ; 'U'
+        WORD 83   ; 'S'
+        WORD 32   ; space
+        WORD 76   ; 'L'
+        WORD 73   ; 'I'
+        WORD 84   ; 'T'
+        WORD 69   ; 'E'
+        WORD 10   ; newline
+        WORD 82   ; 'R'
+        WORD 79   ; 'O'
+        WORD 79   ; 'O'
+        WORD 77   ; 'M'
+        WORD 83   ; 'S'
+        WORD 32   ; space
+        WORD 49   ; '1'
+        WORD 45   ; '-'
+        WORD 53   ; '5'
+        WORD 32   ; space
+        WORD 73   ; 'I'
+        WORD 78   ; 'N'
+        WORD 32   ; space
+        WORD 65   ; 'A'
+        WORD 32   ; space
+        WORD 76   ; 'L'
+        WORD 73   ; 'I'
+        WORD 78   ; 'N'
+        WORD 69   ; 'E'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4129          ; label value = data address (see header)
+MSG_ROOM: WORD 82   ; "ROOM "
+        WORD 79   ; 'O'
+        WORD 79   ; 'O'
+        WORD 77   ; 'M'
+        WORD 32   ; space
+        WORD 0   ; terminator
+CODEORG 4135          ; label value = data address (see header)
+MSG_SMELL: WORD 10   ; "\nYOU SMELL A WUMPUS"
+        WORD 89   ; 'Y'
+        WORD 79   ; 'O'
+        WORD 85   ; 'U'
+        WORD 32   ; space
+        WORD 83   ; 'S'
+        WORD 77   ; 'M'
+        WORD 69   ; 'E'
+        WORD 76   ; 'L'
+        WORD 76   ; 'L'
+        WORD 32   ; space
+        WORD 65   ; 'A'
+        WORD 32   ; space
+        WORD 87   ; 'W'
+        WORD 85   ; 'U'
+        WORD 77   ; 'M'
+        WORD 80   ; 'P'
+        WORD 85   ; 'U'
+        WORD 83   ; 'S'
+        WORD 0   ; terminator
+CODEORG 4155          ; label value = data address (see header)
+MSG_MOVE: WORD 10   ; "\nMOVE L/R/S: "
+        WORD 77   ; 'M'
+        WORD 79   ; 'O'
+        WORD 86   ; 'V'
+        WORD 69   ; 'E'
+        WORD 32   ; space
+        WORD 76   ; 'L'
+        WORD 47   ; '/'
+        WORD 82   ; 'R'
+        WORD 47   ; '/'
+        WORD 83   ; 'S'
+        WORD 58   ; ':'
+        WORD 32   ; space
+        WORD 0   ; terminator
+CODEORG 4169          ; label value = data address (see header)
+MSG_SHOOT: WORD 83   ; "SHOOT L/R: "
+        WORD 72   ; 'H'
+        WORD 79   ; 'O'
+        WORD 79   ; 'O'
+        WORD 84   ; 'T'
+        WORD 32   ; space
+        WORD 76   ; 'L'
+        WORD 47   ; '/'
+        WORD 82   ; 'R'
+        WORD 58   ; ':'
+        WORD 32   ; space
+        WORD 0   ; terminator
+CODEORG 4181          ; label value = data address (see header)
+MSG_WALL: WORD 87   ; "WALL\n"
+        WORD 65   ; 'A'
+        WORD 76   ; 'L'
+        WORD 76   ; 'L'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4187          ; label value = data address (see header)
+MSG_MISS: WORD 77   ; "MISS\n"
+        WORD 73   ; 'I'
+        WORD 83   ; 'S'
+        WORD 83   ; 'S'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4193          ; label value = data address (see header)
+MSG_WIN: WORD 89   ; "YOU SHOT THE WUMPUS - YOU WIN\n"
+        WORD 79   ; 'O'
+        WORD 85   ; 'U'
+        WORD 32   ; space
+        WORD 83   ; 'S'
+        WORD 72   ; 'H'
+        WORD 79   ; 'O'
+        WORD 84   ; 'T'
+        WORD 32   ; space
+        WORD 84   ; 'T'
+        WORD 72   ; 'H'
+        WORD 69   ; 'E'
+        WORD 32   ; space
+        WORD 87   ; 'W'
+        WORD 85   ; 'U'
+        WORD 77   ; 'M'
+        WORD 80   ; 'P'
+        WORD 85   ; 'U'
+        WORD 83   ; 'S'
+        WORD 32   ; space
+        WORD 45   ; '-'
+        WORD 32   ; space
+        WORD 89   ; 'Y'
+        WORD 79   ; 'O'
+        WORD 85   ; 'U'
+        WORD 32   ; space
+        WORD 87   ; 'W'
+        WORD 73   ; 'I'
+        WORD 78   ; 'N'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4224          ; label value = data address (see header)
+MSG_EATEN: WORD 84   ; "THE WUMPUS GOT YOU - YOU LOSE\n"
+        WORD 72   ; 'H'
+        WORD 69   ; 'E'
+        WORD 32   ; space
+        WORD 87   ; 'W'
+        WORD 85   ; 'U'
+        WORD 77   ; 'M'
+        WORD 80   ; 'P'
+        WORD 85   ; 'U'
+        WORD 83   ; 'S'
+        WORD 32   ; space
+        WORD 71   ; 'G'
+        WORD 79   ; 'O'
+        WORD 84   ; 'T'
+        WORD 32   ; space
+        WORD 89   ; 'Y'
+        WORD 79   ; 'O'
+        WORD 85   ; 'U'
+        WORD 32   ; space
+        WORD 45   ; '-'
+        WORD 32   ; space
+        WORD 89   ; 'Y'
+        WORD 79   ; 'O'
+        WORD 85   ; 'U'
+        WORD 32   ; space
+        WORD 76   ; 'L'
+        WORD 79   ; 'O'
+        WORD 83   ; 'S'
+        WORD 69   ; 'E'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4255          ; label value = data address (see header)
+MSG_PIT: WORD 89   ; "YOU FELL IN A PIT - YOU LOSE\n"
+        WORD 79   ; 'O'
+        WORD 85   ; 'U'
+        WORD 32   ; space
+        WORD 70   ; 'F'
+        WORD 69   ; 'E'
+        WORD 76   ; 'L'
+        WORD 76   ; 'L'
+        WORD 32   ; space
+        WORD 73   ; 'I'
+        WORD 78   ; 'N'
+        WORD 32   ; space
+        WORD 65   ; 'A'
+        WORD 32   ; space
+        WORD 80   ; 'P'
+        WORD 73   ; 'I'
+        WORD 84   ; 'T'
+        WORD 32   ; space
+        WORD 45   ; '-'
+        WORD 32   ; space
+        WORD 89   ; 'Y'
+        WORD 79   ; 'O'
+        WORD 85   ; 'U'
+        WORD 32   ; space
+        WORD 76   ; 'L'
+        WORD 79   ; 'O'
+        WORD 83   ; 'S'
+        WORD 69   ; 'E'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4285          ; label value = data address (see header)
+MSG_NOARROWS: WORD 79   ; "OUT OF ARROWS - YOU LOSE\n"
+        WORD 85   ; 'U'
+        WORD 84   ; 'T'
+        WORD 32   ; space
+        WORD 79   ; 'O'
+        WORD 70   ; 'F'
+        WORD 32   ; space
+        WORD 65   ; 'A'
+        WORD 82   ; 'R'
+        WORD 82   ; 'R'
+        WORD 79   ; 'O'
+        WORD 87   ; 'W'
+        WORD 83   ; 'S'
+        WORD 32   ; space
+        WORD 45   ; '-'
+        WORD 32   ; space
+        WORD 89   ; 'Y'
+        WORD 79   ; 'O'
+        WORD 85   ; 'U'
+        WORD 32   ; space
+        WORD 76   ; 'L'
+        WORD 79   ; 'O'
+        WORD 83   ; 'S'
+        WORD 69   ; 'E'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4311          ; label value = data address (see header)
+MSG_WHAT: WORD 63   ; "?\n"
+        WORD 10   ; newline
+        WORD 0   ; terminator
+
+; ---- code ----
+CODEORG 0
+START:
+        LOADIMM R0,32767      ; R0 = UART address 0x7FFF
+        LOADIMM R1,MSG_BANNER ; print MSG_BANNER
+        LOADIMM R30,RET_1     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_1:
+        LOADIMM R10,1         ; player room = 1
+        LOADIMM R11,3         ; arrows = 3
+TURN:
+        LOADIMM R1,MSG_ROOM   ; print MSG_ROOM
+        LOADIMM R30,RET_2     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_2:
+        LOADIMM R1,48         ; '0'
+        ADD R10,R1
+        STORE R1,R0
+        LOADIMM R26,3
+        SUB R10,R26           ; room 3 is next to the wumpus in room 4
+        JUMPRIMMZ SMELLY
+        JUMPRIMM ASK
+SMELLY:
+        LOADIMM R1,MSG_SMELL  ; print MSG_SMELL
+        LOADIMM R30,RET_3     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_3:
+ASK:
+        LOADIMM R1,MSG_MOVE   ; print MSG_MOVE
+        LOADIMM R30,RET_4     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_4:
+        LOADIMM R30,RET_5     ; call GETCMD
+        LOADIMM R29,GETCMD
+        JUMPABS R29
+RET_5:
+        LOADIMM R26,76
+        SUB R1,R26            ; R26=R1-76: Z if equal, C if R1<76
+        JUMPRIMMZ MOVE_LEFT
+        LOADIMM R26,82
+        SUB R1,R26            ; R26=R1-82: Z if equal, C if R1<82
+        JUMPRIMMZ MOVE_RIGHT
+        LOADIMM R26,83
+        SUB R1,R26            ; R26=R1-83: Z if equal, C if R1<83
+        JUMPRIMMZ SHOOT
+        LOADIMM R1,MSG_WHAT   ; print MSG_WHAT
+        LOADIMM R30,RET_6     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_6:
+        LOADIMM R29,TURN      ; goto TURN
+        JUMPABS R29
+MOVE_LEFT:
+        MOVE R10,R12
+        LOADIMM R26,1
+        SUB R12,R26           ; R26 = R12-1
+        MOVE R26,R12          ; Z set if result zero
+        LOADIMM R29,MOVE_CHECK; goto MOVE_CHECK
+        JUMPABS R29
+MOVE_RIGHT:
+        MOVE R10,R12
+        LOADIMM R27,1
+        ADD R27,R12           ; R12 = R12+1 (clobbers R27, flags)
+MOVE_CHECK:
+        LOADIMM R26,1
+        SUB R12,R26           ; C set if target < 1
+        JUMPRIMMC HIT_WALL
+        LOADIMM R26,6
+        SUB R12,R26           ; C set if target < 6 (i.e. valid)
+        JUMPRIMMC MOVE_OK
+HIT_WALL:
+        LOADIMM R1,MSG_WALL   ; print MSG_WALL
+        LOADIMM R30,RET_7     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_7:
+        LOADIMM R29,TURN      ; goto TURN
+        JUMPABS R29
+MOVE_OK:
+        LOADIMM R26,4
+        SUB R12,R26           ; wumpus room
+        JUMPRIMMZ EATEN
+        LOADIMM R26,5
+        SUB R12,R26           ; pit room
+        JUMPRIMMZ FELL
+        MOVE R12,R10          ; player = target
+        LOADIMM R29,TURN      ; goto TURN
+        JUMPABS R29
+EATEN:
+        LOADIMM R1,MSG_EATEN  ; print MSG_EATEN
+        LOADIMM R30,RET_8     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_8:
+        LOADIMM R29,HALT      ; goto HALT
+        JUMPABS R29
+FELL:
+        LOADIMM R1,MSG_PIT    ; print MSG_PIT
+        LOADIMM R30,RET_9     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_9:
+        LOADIMM R29,HALT      ; goto HALT
+        JUMPABS R29
+SHOOT:
+        LOADIMM R1,MSG_SHOOT  ; print MSG_SHOOT
+        LOADIMM R30,RET_10    ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_10:
+        LOADIMM R30,RET_11    ; call GETCMD
+        LOADIMM R29,GETCMD
+        JUMPABS R29
+RET_11:
+        LOADIMM R26,76
+        SUB R1,R26            ; R26=R1-76: Z if equal, C if R1<76
+        JUMPRIMMZ SHOOT_LEFT
+        LOADIMM R26,82
+        SUB R1,R26            ; R26=R1-82: Z if equal, C if R1<82
+        JUMPRIMMZ SHOOT_RIGHT
+        LOADIMM R1,MSG_WHAT   ; print MSG_WHAT
+        LOADIMM R30,RET_12    ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_12:
+        LOADIMM R29,TURN      ; bad direction: no arrow used
+        JUMPABS R29
+SHOOT_LEFT:
+        MOVE R10,R12
+        LOADIMM R26,1
+        SUB R12,R26           ; R26 = R12-1
+        MOVE R26,R12          ; Z set if result zero
+        LOADIMM R29,SHOOT_CHECK; goto SHOOT_CHECK
+        JUMPABS R29
+SHOOT_RIGHT:
+        MOVE R10,R12
+        LOADIMM R27,1
+        ADD R27,R12           ; R12 = R12+1 (clobbers R27, flags)
+SHOOT_CHECK:
+        LOADIMM R26,1
+        SUB R11,R26           ; R26 = R11-1
+        MOVE R26,R11          ; Z set if result zero
+        LOADIMM R26,4
+        SUB R12,R26           ; wumpus room
+        JUMPRIMMZ SHOT_IT
+        LOADIMM R1,MSG_MISS   ; print MSG_MISS
+        LOADIMM R30,RET_13    ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_13:
+        LOADIMM R26,0
+        SUB R11,R26           ; Z set if R11 is zero
+        JUMPRIMMZ NO_ARROWS
+        LOADIMM R29,TURN      ; goto TURN
+        JUMPABS R29
+SHOT_IT:
+        LOADIMM R1,MSG_WIN    ; print MSG_WIN
+        LOADIMM R30,RET_14    ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_14:
+        LOADIMM R29,HALT      ; goto HALT
+        JUMPABS R29
+NO_ARROWS:
+        LOADIMM R1,MSG_NOARROWS; print MSG_NOARROWS
+        LOADIMM R30,RET_15    ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_15:
+
+HALT:
+        JUMPRIMM HALT         ; halt: self-jump
+
+; PRINT: R1 = data address of zero-terminated byte string.
+; Clobbers R1,R2,R26,R27. Leaf (no nested call).
+PRINT:
+        LOAD R1,R2            ; R2 = Mem[R1]
+        LOADIMM R26,0
+        SUB R2,R26            ; Z set if R2 is zero
+        JUMPRIMMZ PRINT_DONE
+        STORE R2,R0           ; UART out
+        LOADIMM R27,1
+        ADD R27,R1            ; R1 = R1+1 (clobbers R27, flags)
+        JUMPRIMM PRINT
+PRINT_DONE:
+        JUMPABS R30           ; return
+
+; GETC: poll UART, return byte in R1. Clobbers R26. Leaf.
+GETC:
+        LOAD R0,R1            ; UART in, 0 = none yet
+        LOADIMM R26,0
+        SUB R1,R26            ; Z set if R1 is zero
+        JUMPRIMMZ GETC        ; keep polling
+        JUMPABS R30           ; return
+
+; GETCMD: read one command letter, skipping whitespace,
+; upper-case it, echo it + newline, return it in R1.
+; Saves return address in R28 (calls GETC). Clobbers R1,R2,R26,R27.
+GETCMD:
+        MOVE R30,R28          ; save return address
+GETCMD_LOOP:
+        LOADIMM R30,RET_16    ; call GETC
+        LOADIMM R29,GETC
+        JUMPABS R29
+RET_16:
+        LOADIMM R26,10
+        SUB R1,R26            ; R26=R1-10: Z if equal, C if R1<10
+        JUMPRIMMZ GETCMD_LOOP ; skip newline
+        LOADIMM R26,13
+        SUB R1,R26            ; R26=R1-13: Z if equal, C if R1<13
+        JUMPRIMMZ GETCMD_LOOP ; skip CR
+        LOADIMM R26,32
+        SUB R1,R26            ; R26=R1-32: Z if equal, C if R1<32
+        JUMPRIMMZ GETCMD_LOOP ; skip space
+        LOADIMM R26,97
+        SUB R1,R26            ; C set if below 'a'
+        JUMPRIMMC GETCMD_ECHO
+        LOADIMM R26,123
+        SUB R1,R26            ; C set if 'a'..'z'
+        JUMPRIMMC GETCMD_UPPER
+        JUMPRIMM GETCMD_ECHO
+GETCMD_UPPER:
+        LOADIMM R26,32
+        SUB R1,R26            ; R26 = R1-32
+        MOVE R26,R1           ; upper-case
+GETCMD_ECHO:
+        STORE R1,R0           ; echo
+        LOADIMM R2,10         ; newline in R2: R1 holds the return value
+        STORE R2,R0
+        MOVE R28,R30          ; restore return address
+        JUMPABS R30           ; return

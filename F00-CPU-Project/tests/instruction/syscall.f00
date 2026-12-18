@@ -1,0 +1,16 @@
+; SYSCALL trap: return PC pushed at SR1, softint set, handler returns.
+        LOADIMM R1,0x8000
+        SUPERSWAP SR1,R1
+        LOADIMM R1,HANDLER
+        SUPERSWAP SR2,R1
+        LOADIMM R5,7
+        SYSCALL
+        LOADIMM R6,99
+HALT:   JUMPRIMM HALT
+HANDLER:
+        LOADIMM R7,0x8000
+        LOAD R7,R8
+        LOADIMM R9,1
+        ADD R9,R5
+        SUPERSWAP SR0,R10
+        JUMPABS R8

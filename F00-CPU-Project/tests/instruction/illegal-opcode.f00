@@ -1,0 +1,14 @@
+; Illegal opcode 0xFC00 traps to handler (word patched by suite
+; generator; in the .f00 file it is the JUMPRIMM BAD placeholder
+; replaced in the assembled image — see expected.json note).
+        LOADIMM R1,0x8000
+        SUPERSWAP SR1,R1
+        LOADIMM R1,HANDLER
+        SUPERSWAP SR2,R1
+        JUMPRIMM BAD
+HALT:   JUMPRIMM HALT
+HANDLER:
+        LOADIMM R7,0x600D
+        SUPERSWAP SR0,R8
+        JUMPRIMM HALT
+BAD:    JUMPRIMM BAD

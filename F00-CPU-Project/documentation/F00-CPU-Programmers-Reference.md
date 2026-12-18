@@ -1,6 +1,6 @@
 # F00 CPU Programmer's Reference Guide
 
-**Version 0.04 - Web IDE Edition**  
+**Version 0.05 - canonical encoding reconciled 18 Dec 2026**  
 *Based on the original F00 CPU design by Jeff Davies (1999)*
 
 ---
@@ -103,9 +103,10 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
     ┌──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┐
     │  │  │  │  │  │  │  │  │  │  │  │  │  │  │ Z│ C│
     └──┴──┴──┴──┴──┴──┴──┴──┴──┴──┴──┴──┴──┴──┴──┴──┘
-     Reserved (always 0)                        │  │
-                                                │  └─ Carry Flag
-                                                └──── Zero Flag
+     Reserved (always 0)                      │ │  │
+                                              │ │  └─ Carry Flag
+                                              │ └──── Zero Flag
+                                              └────── Overflow Flag
 ```
 
 #### Supervisor Status Register (SR0) - 16 bits
@@ -164,53 +165,48 @@ Address Range │ Contents
 - **Page Size**: 256 bytes (64KB ÷ 256 pages)
 - **Supervisor Mode**: MMU bypassed, direct physical addressing
 - **User Mode**: All addresses translated through MMU
+- **Entry format** (defined 18 Dec 2026): bit 15 valid, bit 14
+  write-enable (data table; stores fault without it), bits 7..0
+  physical page number. Physical address = entry[7..0] & addr[7..0].
+- **Entry access**: `SUPERSWAP SR3,Rb` sets the entry index
+  (SR3 bit 8 = code table, bits 7..0 = page); `SUPERSWAP SR4,Rb`
+  swaps Rb with that entry. All entries invalid at reset, so user
+  mode cannot run until supervisor code installs mappings. A fault
+  (invalid entry, or store without write-enable) traps like an
+  illegal instruction.
 
 ---
 
 ## Instruction Formats
 
-The F00 uses four different instruction formats based on the top 2 bits:
+Canonical encoding (reconciled 18 Dec 2026 across the VHDL, web IDE
+assembler/simulator and this Reference; earlier drafts showed a
+2-bit format field *in addition to* a 6-bit opcode, which does not
+fit in 16 bits — the top two bits are simply the top bits of the
+6-bit opcode):
 
-### Format 00 - Short Immediate (Relative Jumps)
 ```
 Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
-    ┌──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┐
-    │ 0│ 0│     Opcode    │        Immediate        │
-    └──┴──┴───────────────┴─────────────────────────┘
-          │               │
-          └─ Format ID    └─ 10-bit signed immediate (-512 to +511)
+    ┌──────────────────┬───────────────┬──────────────┐
+    │      Opcode      │   Operand1    │   Operand2   │
+    └──────────────────┴───────────────┴──────────────┘
+         6 bits            Ra (5 bits)     Rb (5 bits)
 ```
 
-### Format 01 - Register + Immediate (Next Word)
-```
-Word 1: ┌──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┐
-        │ 0│ 1│     Opcode    │   Register    │ Unused │
-        └──┴──┴───────────────┴───────────────┴────────┘
-        
-Word 2: ┌──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┐
-        │               16-bit Immediate Value           │
-        └─────────────────────────────────────────────────┘
-```
-
-### Format 10 - Register Operations  
-```
-Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
-    ┌──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┐
-    │ 1│ 0│     Opcode    │  Register A   │ Register B│
-    └──┴──┴───────────────┴───────────────┴───────────┘
-          │               │               │
-          └─ Format ID    └─ Source Reg   └─ Dest Reg
-```
-
-### Format 11 - No Operands
-```
-Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
-    ┌──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┬──┐
-    │ 1│ 1│     Opcode    │           Unused          │
-    └──┴──┴───────────────┴───────────────────────────┘
-          │
-          └─ Format ID
-```
+- **Register instructions**: `opcode Ra Rb`, destination is Rb.
+  E.g. `ADD Ra,Rb` computes `Rb ← Ra + Rb`; `MOVE Ra,Rb` is `Rb ← Ra`;
+  `LOAD Ra,Rb` is `Rb ← Mem[Ra]`; `STORE Ra,Rb` is `Mem[Rb] ← Ra`.
+- **LOADIMM** (opcode 16): operand1 is the destination register,
+  operand2 is zero, and the 16-bit immediate is the following word.
+- **JUMPRIMM / JUMPRIMMC / JUMPRIMMZ / JUMPRIMMO** (opcodes 6–9):
+  bits 9..0 are a signed 10-bit offset (-512..+511) from the jump
+  instruction's own PC. In assembly, a label operand is converted to
+  that offset; a numeric operand is the offset directly.
+- **JUMPABS / JUMPREL** (opcodes 5, 10): operand1 is the register,
+  operand2 is zero. JUMPREL adds the register as a signed offset.
+- **SUPERSWAP** (opcode 32): operand1 is the supervisor register
+  number (0–4), operand2 is the general register.
+- **SYSCALL** (opcode 48): no operands.
 
 ---
 
@@ -220,7 +216,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### MOVE - Move Register to Register
 - **Format**: `MOVE Ra, Rb`
-- **Encoding**: `10 000010 AAAAA BBBBB`
+- **Encoding**: `000010 AAAAA BBBBB`
 - **Operation**: `Rb ← Ra`
 - **Flags**: None affected
 - **Description**: Copies the contents of register Ra to register Rb
@@ -228,7 +224,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### LOAD - Load from Memory
 - **Format**: `LOAD Ra, Rb`  
-- **Encoding**: `10 000000 AAAAA BBBBB`
+- **Encoding**: `000000 AAAAA BBBBB`
 - **Operation**: `Rb ← Memory[Ra]`
 - **Flags**: None affected
 - **Description**: Loads a 16-bit word from data memory address in Ra into Rb
@@ -236,7 +232,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### STORE - Store to Memory
 - **Format**: `STORE Ra, Rb`
-- **Encoding**: `10 000001 AAAAA BBBBB`  
+- **Encoding**: `000001 AAAAA BBBBB`  
 - **Operation**: `Memory[Rb] ← Ra`
 - **Flags**: None affected
 - **Description**: Stores the contents of Ra to data memory address in Rb
@@ -244,7 +240,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### LOADIMM - Load Immediate Value
 - **Format**: `LOADIMM Ra, #immediate`
-- **Encoding**: `01 010000 AAAAA 00000` + immediate word
+- **Encoding**: `010000 AAAAA 00000` + immediate word
 - **Operation**: `Ra ← immediate`
 - **Flags**: None affected  
 - **Description**: Loads a 16-bit immediate value into register Ra
@@ -254,7 +250,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### ADD - Addition
 - **Format**: `ADD Ra, Rb`
-- **Encoding**: `10 001011 AAAAA BBBBB`
+- **Encoding**: `001011 AAAAA BBBBB`
 - **Operation**: `Rb ← Ra + Rb`
 - **Flags**: C (carry), Z (zero)
 - **Description**: Adds Ra to Rb, storing result in Rb
@@ -262,7 +258,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### SUB - Subtraction
 - **Format**: `SUB Ra, Rb`
-- **Encoding**: `10 001100 AAAAA BBBBB`
+- **Encoding**: `001100 AAAAA BBBBB`
 - **Operation**: `Rb ← Ra - Rb`
 - **Flags**: C (carry/borrow), Z (zero)
 - **Description**: Subtracts Rb from Ra, storing result in Rb
@@ -272,7 +268,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### AND - Bitwise AND
 - **Format**: `AND Ra, Rb`
-- **Encoding**: `10 100001 AAAAA BBBBB`
+- **Encoding**: `100001 AAAAA BBBBB`
 - **Operation**: `Rb ← Ra & Rb`
 - **Flags**: Z (zero)
 - **Description**: Performs bitwise AND of Ra and Rb, storing result in Rb
@@ -280,7 +276,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### OR - Bitwise OR
 - **Format**: `OR Ra, Rb`
-- **Encoding**: `10 100010 AAAAA BBBBB`
+- **Encoding**: `100010 AAAAA BBBBB`
 - **Operation**: `Rb ← Ra | Rb`
 - **Flags**: Z (zero)
 - **Description**: Performs bitwise OR of Ra and Rb, storing result in Rb
@@ -288,7 +284,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### NOT - Bitwise NOT
 - **Format**: `NOT Ra, Rb`
-- **Encoding**: `10 100011 AAAAA BBBBB`
+- **Encoding**: `100011 AAAAA BBBBB`
 - **Operation**: `Rb ← ~Ra`
 - **Flags**: Z (zero)
 - **Description**: Performs bitwise complement of Ra, storing result in Rb
@@ -298,7 +294,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### SHIFTL - Shift Left
 - **Format**: `SHIFTL Ra, Rb`
-- **Encoding**: `10 000011 AAAAA BBBBB`
+- **Encoding**: `000011 AAAAA BBBBB`
 - **Operation**: `Rb ← Ra << 1`
 - **Flags**: C (bit shifted out), Z (zero)
 - **Description**: Shifts Ra left by one bit, storing result in Rb
@@ -306,7 +302,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### SHIFTR - Shift Right
 - **Format**: `SHIFTR Ra, Rb`
-- **Encoding**: `10 000100 AAAAA BBBBB`
+- **Encoding**: `000100 AAAAA BBBBB`
 - **Operation**: `Rb ← Ra >> 1`
 - **Flags**: C (bit shifted out), Z (zero)
 - **Description**: Shifts Ra right by one bit (logical), storing result in Rb
@@ -314,51 +310,45 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### ROTATEL - Rotate Left
 - **Format**: `ROTATEL Ra, Rb`
-- **Encoding**: `10 100101 AAAAA BBBBB`
+- **Encoding**: `100101 AAAAA BBBBB`
 - **Operation**: `Rb ← Ra rotated left 1 bit`
 - **Flags**: C (bit rotated), Z (zero)
 - **Description**: Rotates Ra left by one bit, storing result in Rb
-- **Status**: *Not implemented in current simulator*
 
 #### ROTATER - Rotate Right  
 - **Format**: `ROTATER Ra, Rb`
-- **Encoding**: `10 100110 AAAAA BBBBB`
+- **Encoding**: `100110 AAAAA BBBBB`
 - **Operation**: `Rb ← Ra rotated right 1 bit`
 - **Flags**: C (bit rotated), Z (zero)  
 - **Description**: Rotates Ra right by one bit, storing result in Rb
-- **Status**: *Not implemented in current simulator*
 
 #### SHIFTLC - Shift Left Through Carry
 - **Format**: `SHIFTLC Ra, Rb`
-- **Encoding**: `10 100111 AAAAA BBBBB`
+- **Encoding**: `100111 AAAAA BBBBB`
 - **Operation**: `Rb ← (Ra << 1) | C; C ← Ra[15]`
 - **Flags**: C (bit shifted out), Z (zero)
 - **Description**: Shifts Ra left through carry flag
-- **Status**: *Not implemented in current simulator*
 
 #### SHIFTRC - Shift Right Through Carry
 - **Format**: `SHIFTRC Ra, Rb` 
-- **Encoding**: `10 101000 AAAAA BBBBB`
+- **Encoding**: `101000 AAAAA BBBBB`
 - **Operation**: `Rb ← (C << 15) | (Ra >> 1); C ← Ra[0]`
 - **Flags**: C (bit shifted out), Z (zero)
 - **Description**: Shifts Ra right through carry flag  
-- **Status**: *Not implemented in current simulator*
 
 #### ROTATELC - Rotate Left Through Carry
 - **Format**: `ROTATELC Ra, Rb`
-- **Encoding**: `10 101001 AAAAA BBBBB`
-- **Status**: *Not implemented in current simulator*
+- **Encoding**: `101001 AAAAA BBBBB`
 
 #### ROTATERC - Rotate Right Through Carry  
 - **Format**: `ROTATERC Ra, Rb`
-- **Encoding**: `10 101010 AAAAA BBBBB`
-- **Status**: *Not implemented in current simulator*
+- **Encoding**: `101010 AAAAA BBBBB`
 
 ### Control Flow Instructions
 
 #### JUMPABS - Absolute Jump
 - **Format**: `JUMPABS Ra`
-- **Encoding**: `10 000101 AAAAA 00000`
+- **Encoding**: `000101 AAAAA 00000`
 - **Operation**: `PC ← Ra`
 - **Flags**: None affected
 - **Description**: Jumps to the address contained in register Ra
@@ -366,7 +356,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### JUMPREL - Relative Jump
 - **Format**: `JUMPREL Ra`
-- **Encoding**: `10 001010 AAAAA 00000`
+- **Encoding**: `001010 AAAAA 00000`
 - **Operation**: `PC ← PC + Ra`
 - **Flags**: None affected
 - **Description**: Jumps relative by the offset in register Ra
@@ -374,7 +364,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### JUMPRIMM - Jump Relative Immediate
 - **Format**: `JUMPRIMM #offset`
-- **Encoding**: `00 000110 IIIIIIIIII`
+- **Encoding**: `000110 IIIIIIIIII`
 - **Operation**: `PC ← PC + sign_extend(offset)`
 - **Flags**: None affected
 - **Description**: Jumps relative by signed 10-bit immediate offset (-512 to +511)
@@ -382,7 +372,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### JUMPRIMMC - Jump Relative on Carry  
 - **Format**: `JUMPRIMMC #offset`
-- **Encoding**: `00 000111 IIIIIIIIII`
+- **Encoding**: `000111 IIIIIIIIII`
 - **Operation**: `if (C) PC ← PC + sign_extend(offset)`
 - **Flags**: None affected
 - **Description**: Conditional jump relative if carry flag is set
@@ -390,7 +380,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### JUMPRIMMZ - Jump Relative on Zero
 - **Format**: `JUMPRIMMZ #offset`  
-- **Encoding**: `00 001000 IIIIIIIIII`
+- **Encoding**: `001000 IIIIIIIIII`
 - **Operation**: `if (Z) PC ← PC + sign_extend(offset)`
 - **Flags**: None affected
 - **Description**: Conditional jump relative if zero flag is set
@@ -398,17 +388,16 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### JUMPRIMMO - Jump Relative on Overflow
 - **Format**: `JUMPRIMMO #offset`
-- **Encoding**: `00 001001 IIIIIIIIII`  
+- **Encoding**: `001001 IIIIIIIIII`  
 - **Operation**: `if (V) PC ← PC + sign_extend(offset)`
 - **Flags**: None affected
 - **Description**: Conditional jump relative if overflow flag is set
-- **Status**: *Not implemented in current simulator*
 
 ### System Instructions
 
 #### SYSCALL - System Call
 - **Format**: `SYSCALL`
-- **Encoding**: `11 110000 0000000000`
+- **Encoding**: `110000 0000000000`
 - **Operation**: Complex supervisor mode transition
 - **Flags**: All supervisor flags affected
 - **Description**: Triggers a system call, switching to supervisor mode
@@ -421,7 +410,7 @@ Bit  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
 
 #### SUPERSWAP - Supervisor Register Swap
 - **Format**: `SUPERSWAP SRn, Rb`
-- **Encoding**: `10 100000 nnnnn BBBBB` (where nnnnn encodes supervisor register)
+- **Encoding**: `100000 nnnnn BBBBB` (where nnnnn encodes supervisor register)
 - **Operation**: `temp = SRn; SRn = Rb; Rb = temp`
 - **Flags**: None affected
 - **Description**: Swaps supervisor register with user register (supervisor mode only)
@@ -493,9 +482,12 @@ JUMPRIMMZ EQUAL   ; Jump if R1 == R2 (result was zero)
 ```
 
 ### Flag Update Rules
-- **Arithmetic instructions** (ADD, SUB): Update both C and Z
+- **Arithmetic instructions** (ADD, SUB): Update C, Z and V
+  (overflow, USR bit 2). SUB carry is borrow (C=1 when Ra < Rb).
 - **Logical instructions** (AND, OR, NOT): Update Z only
-- **Shift instructions**: Update C (shifted bit) and Z  
+- **Shift/rotate instructions**: Update C (bit shifted/rotated out)
+  and Z. SHIFTLC/ROTATELC and SHIFTRC/ROTATERC are the same
+  17-bit rotate-through-carry operation under two mnemonics.
 - **Data movement**: No flags affected
 - **Control flow**: No flags affected
 
@@ -504,14 +496,27 @@ JUMPRIMMZ EQUAL   ; Jump if R1 == R2 (result was zero)
 ## Interrupts and Exceptions
 
 ### Interrupt Processing
-1. **Hardware interrupt signal** received
+1. **Hardware interrupt signal** received (only taken when SR0
+   interrupt-enable is set; sampled between instructions)
 2. **Automatic state save**:
-   - Current PC saved to memory address in SR1
+   - Return PC pushed to data memory at SR1, then SR1 incremented
    - Supervisor mode bit set (SR0 bit 4)
    - Interrupt enable cleared (SR0 bit 2)
-3. **Vector jump**: PC loaded from SR2  
+3. **Vector jump**: PC loaded from SR2
 4. **Supervisor code** handles interrupt
-5. **Return**: Jump instruction with user mode restore
+5. **Return**: handler loads the saved PC and jumps to it, restoring
+   SR0 (including the supervisor bit) with SUPERSWAP as needed
+
+SYSCALL, illegal instructions (unknown opcode, SUPERSWAP in user
+mode, supervisor register > 4) and MMU faults trap the same way:
+return PC pushed at SR1 (PC+1 for SYSCALL, the faulting PC
+otherwise), SR1 incremented, supervisor set, interrupt-enable
+cleared, PC ← SR2. SYSCALL also sets the software-interrupt bit and
+clears freeze/illegal; illegal/fault traps set the illegal bit.
+The freeze bit (SR0 bit 1) halts architectural progress until an
+enabled interrupt or reset. There is no dedicated stack pointer
+register; SR1 is the trap stack pointer and general code manages
+its own stack in a general register if it wants one.
 
 ### Exception Types
 - **Illegal Instruction**: Unknown or privileged instruction in user mode
@@ -530,7 +535,9 @@ JUMPRIMMZ EQUAL   ; Jump if R1 == R2 (result was zero)
 - Can execute SUPERSWAP instruction
 
 **Return to user mode**:
-- Jump instruction automatically restores user mode
+- Supervisor code clears the supervisor bit with `SUPERSWAP SR0,Rb`
+  (earlier drafts said jumps restore user mode automatically; they
+  do not — the bit is explicit state)
 - MMU re-enabled for address translation
 
 ---
@@ -792,110 +799,78 @@ USER_MODE_RETURN:
 
 ## Performance Characteristics
 
-### Instruction Timing
-All instructions execute in **3 clock cycles** (fetch-decode-execute):
+The VHDL implementation is a multi-cycle design: the instruction
+state machine (ISM, from the original 1999 Abel design) sequences
+each instruction through 3 fetch states plus its execute states
+(MOVE 5, most others 2–3, SYSCALL/interrupt 2). So an instruction
+takes roughly 5–8 clock cycles. This is a correctness-first
+educational/embedded core, not a pipelined one; the f64 successor
+(see `../../docs/F00-64-OOO-PROPOSAL.md`) is where performance lives.
 
-| Instruction Type | Cycles | Notes |
-|------------------|--------|--------|
-| Data Movement | 3 | MOVE, LOAD, STORE |
-| Arithmetic/Logic | 3 | ADD, SUB, AND, OR, NOT |  
-| Shifts | 3 | Single-bit shifts only |
-| Immediate Load | 6 | 3 for instruction + 3 for immediate fetch |
-| Jumps | 3 | Pipeline flush may add 1-2 cycles |
-| System Calls | 10+ | Supervisor mode transition overhead |
-
-### Memory Access
-- **Harvard architecture** eliminates instruction/data conflicts
-- **Single-cycle memory access** (with fast memory)
-- **No cache** - predictable timing for real-time applications
-
-### Register Usage Optimization  
-- **32 registers** reduce memory traffic
-- **Register-to-register operations** are fastest
-- **Avoid memory for temporary values**
-
-### Code Size Optimization
-- **16-bit instructions** minimize program memory
-- **Immediate instructions** cost extra word
-- **Short relative jumps** (-512 to +511) save space vs absolute jumps
+Memory is Harvard with synchronous-read timing: instruction address
+presented during fetch, data latched at the end of the second fetch
+state; load data sampled at the end of the third load state; store
+write-enable asserted in the third store state. Synchronous block
+RAM meets this directly.
 
 ---
 
 ## Hardware Implementation Notes
 
-### FPGA Resource Usage (Estimated)
-- **Logic Elements**: ~8,000
-- **Memory Blocks**: 2-4 (for register file and instruction buffer)  
-- **DSP Blocks**: 0 (pure logic implementation)
-- **I/O Pins**: 32+ (16-bit data bus, 16-bit address bus, control signals)
+Portable VHDL (`vhdl-implementation/`): `f00_cpu_top` (core + virtual
+UART decode at data physical 0x7FFF), `f00_cpu`, `ism`, `f00_alu`,
+`f00_regfile`, `f00_mmu`, `f00_bram`. No vendor primitives or IP.
+Verified with GHDL against the golden model in `tools/f00_golden.py`
+(see `vhdl-implementation/verify/`).
 
-### Critical Path  
-The longest combinatorial path typically includes:
-1. Register file read
-2. ALU operation  
-3. Flag computation
-4. Result writeback
-
-**Target frequency**: 50-100 MHz on mid-range FPGA
-
-### Memory Interface
-- **Synchronous RAM**: Single clock cycle access
-- **Asynchronous ROM**: Combinatorial read  
-- **Memory controllers**: May add wait states
-
-### Power Consumption
-- **Static power**: Minimal (CMOS technology)
-- **Dynamic power**: Proportional to clock frequency and switching activity
-- **Sleep modes**: Can halt clock to conserve power
-
-### Extensibility  
-The F00 architecture allows easy addition of:
-- **Custom ALU functions**: Using unused opcode space
-- **Coprocessors**: Via memory-mapped interface
-- **Cache memory**: For higher-performance applications  
-- **DMA controllers**: For high-bandwidth data transfers
+FPGA resource/Fmax figures are **estimates only** until a synthesis
+run is recorded here: expect roughly 1,500–3,000 LUTs for the core
+plus block RAM for memories and the MMU tables on a small FPGA
+(e.g. Tang Nano 9K / Gowin GW1NR-9, or Arty A7 / Xilinx Artix-7),
+with Fmax comfortably above 50 MHz for this multi-cycle design.
+Treat those numbers as planning estimates, not measurements.
 
 ---
 
 ## Instruction Set Summary Table
 
-| Mnemonic | Opcode | Format | Description | Flags |
-|----------|--------|--------|-------------|-------|
+| Mnemonic | Opcode | Description | Flags |
+|----------|--------|-------------|-------|
 | **Data Movement** |
-| MOVE | 02 | 10 | Copy register to register | - |
-| LOAD | 00 | 10 | Load from memory | - |
-| STORE | 01 | 10 | Store to memory | - |
-| LOADIMM | 16 | 01 | Load immediate value | - |
+| MOVE | 02 | Copy register to register | - |
+| LOAD | 00 | Load from memory | - |
+| STORE | 01 | Store to memory | - |
+| LOADIMM | 16 | Load immediate value | - |
 | **Arithmetic** |
-| ADD | 11 | 10 | Addition | C,Z |
-| SUB | 12 | 10 | Subtraction | C,Z |
+| ADD | 11 | Addition | C,Z |
+| SUB | 12 | Subtraction | C,Z |
 | **Logical** |
-| AND | 33 | 10 | Bitwise AND | Z |
-| OR | 34 | 10 | Bitwise OR | Z |
-| NOT | 35 | 10 | Bitwise NOT | Z |
+| AND | 33 | Bitwise AND | Z |
+| OR | 34 | Bitwise OR | Z |
+| NOT | 35 | Bitwise NOT | Z |
 | **Shift/Rotate** |
-| SHIFTL | 03 | 10 | Shift left | C,Z |
-| SHIFTR | 04 | 10 | Shift right | C,Z |
-| ROTATEL | 37 | 10 | Rotate left | C,Z |
-| ROTATER | 38 | 10 | Rotate right | C,Z |
-| SHIFTLC | 39 | 10 | Shift left through carry | C,Z |
-| SHIFTRC | 40 | 10 | Shift right through carry | C,Z |
-| ROTATELC | 41 | 10 | Rotate left through carry | C,Z |
-| ROTATERC | 42 | 10 | Rotate right through carry | C,Z |
+| SHIFTL | 03 | Shift left | C,Z |
+| SHIFTR | 04 | Shift right | C,Z |
+| ROTATEL | 37 | Rotate left | C,Z |
+| ROTATER | 38 | Rotate right | C,Z |
+| SHIFTLC | 39 | Shift left through carry | C,Z |
+| SHIFTRC | 40 | Shift right through carry | C,Z |
+| ROTATELC | 41 | Rotate left through carry | C,Z |
+| ROTATERC | 42 | Rotate right through carry | C,Z |
 | **Control Flow** |
-| JUMPABS | 05 | 10 | Jump absolute | - |
-| JUMPREL | 10 | 10 | Jump relative | - |
-| JUMPRIMM | 06 | 00 | Jump relative immediate | - |
-| JUMPRIMMC | 07 | 00 | Jump relative on carry | - |
-| JUMPRIMMZ | 08 | 00 | Jump relative on zero | - |
-| JUMPRIMMO | 09 | 00 | Jump relative on overflow | - |
+| JUMPABS | 05 | Jump absolute | - |
+| JUMPREL | 10 | Jump relative | - |
+| JUMPRIMM | 06 | Jump relative immediate | - |
+| JUMPRIMMC | 07 | Jump relative on carry | - |
+| JUMPRIMMZ | 08 | Jump relative on zero | - |
+| JUMPRIMMO | 09 | Jump relative on overflow | - |
 | **System** |
-| SYSCALL | 48 | 11 | System call | All SR |
-| SUPERSWAP | 32 | 10 | Supervisor register swap | - |
+| SYSCALL | 48 | System call | All SR |
+| SUPERSWAP | 32 | Supervisor register swap | - |
 
 **Legend**:
-- **Format**: 00=Short immediate, 01=Reg+immediate, 10=Register, 11=No operands
-- **Flags**: C=Carry, Z=Zero, SR=Supervisor register bits
+- **Opcode**: decimal value of the 6-bit opcode field, bits 15..10
+- **Flags**: C=Carry, Z=Zero, V=Overflow, SR=Supervisor register bits
 - **-**: No flags affected
 
 ---

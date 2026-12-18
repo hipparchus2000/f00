@@ -1,0 +1,23 @@
+; AND/OR/NOT: zero flag only, carry preserved across logic ops.
+        LOADIMM R1,0xFFFF
+        LOADIMM R2,1
+        ADD R1,R2
+        LOADIMM R3,0xFF0F
+        LOADIMM R4,0x0F0F
+        AND R3,R4
+        JUMPRIMMC C1
+        LOADIMM R10,0
+        JUMPRIMM ORT
+C1:     LOADIMM R10,1
+ORT:    LOADIMM R5,0x1234
+        LOADIMM R6,0x5678
+        OR R5,R6
+        NOT R5,R7
+        LOADIMM R8,0
+        LOADIMM R9,0
+        AND R8,R9
+        JUMPRIMMZ Z1
+        LOADIMM R11,0
+        JUMPRIMM HALT
+Z1:     LOADIMM R11,1
+HALT:   JUMPRIMM HALT

@@ -21,6 +21,16 @@ Try these sample programs in the `F00-CPU-Project/examples/` folder:
 - `memory-test.f00` - Memory read/write verification
 - `fibonacci.f00` - Fibonacci sequence generator
 
+### Program library and monitor/DOS
+`F00-CPU-Project/programs/` holds hangman, guess, wumpus-lite,
+arithmetic quiz, banner and a monitor/DOS (help/dir/load/run over
+UART, unified memory so loaded programs execute). Sources, assembled
+images, manifest with exact expected outputs:
+`python3 F00-CPU-Project/tools/build_programs.py`. Instruction test
+suite (every opcode, flags, branches, traps, MMU, protection) in
+`F00-CPU-Project/tests/instruction/`; memory map and Tang Nano 9K
+boot sequence in `F00-CPU-Project/documentation/MEMORY-MAP.md`.
+
 ## 📁 Project Structure
 
 ```
@@ -37,7 +47,8 @@ F00-CPU-Project/
 ├── documentation/            # Technical documentation
 │   ├── F00-CPU-Programmers-Reference.md  # Complete ISA reference
 │   └── ...                  # Additional docs
-├── tools/                    # Development tools (future)
+├── tools/                    # Golden ISA model + web IDE tests
+├── vhdl-implementation/      # Complete VHDL CPU + verification
 └── archive/                  # Historical/reference files
     ├── original-abel/        # Original Abel HDL source
     ├── original-c-tools/     # Original C assembler/simulator
@@ -49,7 +60,7 @@ F00-CPU-Project/
 ## 🎯 F00 CPU Overview
 
 The F00 is a **16-bit Harvard architecture** embedded CPU designed for:
-- **FPGA implementation** (13,000 gates target)
+- **FPGA implementation** (portable VHDL, block-RAM friendly)
 - **Real-time applications** (no virtual memory overhead)
 - **Educational use** (clean, simple instruction set)
 - **Embedded systems** (multimedia, consumer electronics)
@@ -96,7 +107,7 @@ START:  LOADIMM R0,32767    ; UART address
 - **[Web IDE User Guide](F00-CPU-Project/web-ide/README.md)** - How to use the development environment
 
 ### For Hardware Engineers  
-- **[VHDL Implementation](F00-CPU-Project/vhdl-implementation/)** - Instruction state machine (control unit), GHDL-verified; see DESIGN-DECISIONS.md there for honest scope
+- **[VHDL Implementation](F00-CPU-Project/vhdl-implementation/)** - Complete CPU in portable VHDL (ISM sequencer + datapath/ALU/register file/MMU), GHDL-verified against a golden model; runs the example programs
 
 ## 🎮 Instruction Set Highlights
 

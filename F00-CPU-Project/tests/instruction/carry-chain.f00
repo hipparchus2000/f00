@@ -1,0 +1,12 @@
+; 32-bit add via carry: 0x0000FFFF + 1, high word via SHIFTLC trick
+; is not available, so record carry and add it explicitly.
+        LOADIMM R1,0xFFFF
+        LOADIMM R2,1
+        ADD R1,R2
+        JUMPRIMMC CARRY
+        LOADIMM R3,0
+        JUMPRIMM DONE
+CARRY:  LOADIMM R3,1
+DONE:   LOADIMM R4,0
+        ADD R3,R4
+HALT:   JUMPRIMM HALT

@@ -1,0 +1,340 @@
+; hangman.f00 - playable hangman on the f00 UART.
+; The word is APPLE. Each turn prints the pattern (underscores for
+; unrevealed letters) and the wrong-guess count, prompts GUESS:, and
+; reads one letter (whitespace skipped, lower case accepted, echoed).
+; A hit reveals every occurrence; a miss increments the wrong count.
+; Six wrong guesses lose. Repeating a correct letter is free;
+; repeating a wrong letter counts again.
+; Test: input XAPLE wins with 1 wrong. Input BCDFGH loses.
+; State: R10 wrong count, R11 guessed letter, R12 word pointer,
+; R13 revealed pointer, R14 counter, R15 current letter,
+; R16 all-revealed flag, R17 found flag, R18 scratch value.
+;
+; Register convention (all programs in this folder):
+;   R0 = 0x7FFF UART address, always.  R26/R27 = scratch.
+;   R29 = subroutine/goto target, R30 = return address.
+;   R28/R25 = saved return address for nested calls (where used).
+;   State lives in R10-R24. PRINT/GETC are leaf subroutines.
+; Data strings are WORD byte values in data memory from
+; 0x1000, zero-terminated. The assembler gives a label before
+; WORD the current code PC, so each data item is preceded by
+; CODEORG <its data address> to make the label usable with
+; LOADIMM. WORD itself writes to data memory (DATAORG pointer).
+
+DATAORG 4096            ; data image starts at 0x1000
+CODEORG 4096          ; label value = data address (see header)
+MSG_BANNER: WORD 72   ; "HANGMAN\n"
+        WORD 65   ; 'A'
+        WORD 78   ; 'N'
+        WORD 71   ; 'G'
+        WORD 77   ; 'M'
+        WORD 65   ; 'A'
+        WORD 78   ; 'N'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4105          ; label value = data address (see header)
+MSG_WORD: WORD 87   ; "WORD: "
+        WORD 79   ; 'O'
+        WORD 82   ; 'R'
+        WORD 68   ; 'D'
+        WORD 58   ; ':'
+        WORD 32   ; space
+        WORD 0   ; terminator
+CODEORG 4112          ; label value = data address (see header)
+MSG_WRONG: WORD 32   ; " WRONG: "
+        WORD 87   ; 'W'
+        WORD 82   ; 'R'
+        WORD 79   ; 'O'
+        WORD 78   ; 'N'
+        WORD 71   ; 'G'
+        WORD 58   ; ':'
+        WORD 32   ; space
+        WORD 0   ; terminator
+CODEORG 4121          ; label value = data address (see header)
+MSG_GUESS: WORD 10   ; "\nGUESS: "
+        WORD 71   ; 'G'
+        WORD 85   ; 'U'
+        WORD 69   ; 'E'
+        WORD 83   ; 'S'
+        WORD 83   ; 'S'
+        WORD 58   ; ':'
+        WORD 32   ; space
+        WORD 0   ; terminator
+CODEORG 4130          ; label value = data address (see header)
+MSG_HIT: WORD 72   ; "HIT\n"
+        WORD 73   ; 'I'
+        WORD 84   ; 'T'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4135          ; label value = data address (see header)
+MSG_MISS: WORD 77   ; "MISS\n"
+        WORD 73   ; 'I'
+        WORD 83   ; 'S'
+        WORD 83   ; 'S'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4141          ; label value = data address (see header)
+MSG_WIN: WORD 89   ; "YOU WIN\n"
+        WORD 79   ; 'O'
+        WORD 85   ; 'U'
+        WORD 32   ; space
+        WORD 87   ; 'W'
+        WORD 73   ; 'I'
+        WORD 78   ; 'N'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4150          ; label value = data address (see header)
+MSG_LOSE: WORD 89   ; "YOU LOSE\n"
+        WORD 79   ; 'O'
+        WORD 85   ; 'U'
+        WORD 32   ; space
+        WORD 76   ; 'L'
+        WORD 79   ; 'O'
+        WORD 83   ; 'S'
+        WORD 69   ; 'E'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4160          ; label value = data address (see header)
+MSG_WAS: WORD 87   ; "WORD WAS APPLE\n"
+        WORD 79   ; 'O'
+        WORD 82   ; 'R'
+        WORD 68   ; 'D'
+        WORD 32   ; space
+        WORD 87   ; 'W'
+        WORD 65   ; 'A'
+        WORD 83   ; 'S'
+        WORD 32   ; space
+        WORD 65   ; 'A'
+        WORD 80   ; 'P'
+        WORD 80   ; 'P'
+        WORD 76   ; 'L'
+        WORD 69   ; 'E'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4176
+SECRET: WORD 65   ; the word, one letter per data word
+        WORD 80
+        WORD 80
+        WORD 76
+        WORD 69
+CODEORG 4181
+REVEALED: WORD 0   ; 1 once that position is revealed
+        WORD 0
+        WORD 0
+        WORD 0
+        WORD 0
+
+; ---- code ----
+CODEORG 0
+START:
+        LOADIMM R0,32767      ; R0 = UART address 0x7FFF
+        LOADIMM R1,MSG_BANNER ; print MSG_BANNER
+        LOADIMM R30,RET_1     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_1:
+        LOADIMM R10,0         ; wrong = 0
+TURN:
+        LOADIMM R1,MSG_WORD   ; print MSG_WORD
+        LOADIMM R30,RET_2     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_2:
+        LOADIMM R12,SECRET
+        LOADIMM R13,REVEALED
+        LOADIMM R14,5
+PAT_LOOP:
+        LOAD R12,R15          ; R15 = secret letter
+        LOAD R13,R2           ; R2 = revealed flag
+        LOADIMM R26,0
+        SUB R2,R26            ; Z set if R2 is zero
+        JUMPRIMMZ PAT_HIDDEN
+        STORE R15,R0          ; putc R15
+        JUMPRIMM PAT_SPACE
+PAT_HIDDEN:
+        LOADIMM R1,95         ; putc '_'
+        STORE R1,R0
+PAT_SPACE:
+        LOADIMM R1,32         ; putc ' '
+        STORE R1,R0
+        LOADIMM R27,1
+        ADD R27,R12           ; R12 = R12+1 (clobbers R27, flags)
+        LOADIMM R27,1
+        ADD R27,R13           ; R13 = R13+1 (clobbers R27, flags)
+        LOADIMM R26,1
+        SUB R14,R26           ; R26 = R14-1
+        MOVE R26,R14          ; Z set if result zero
+        JUMPRIMMZ PAT_DONE
+        JUMPRIMM PAT_LOOP
+PAT_DONE:
+        LOADIMM R1,MSG_WRONG  ; print MSG_WRONG
+        LOADIMM R30,RET_3     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_3:
+        LOADIMM R1,48         ; '0'
+        ADD R10,R1            ; R1 = '0' + wrong
+        STORE R1,R0
+        LOADIMM R1,MSG_GUESS  ; print MSG_GUESS
+        LOADIMM R30,RET_4     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_4:
+        LOADIMM R30,RET_5     ; read+echo one letter
+        LOADIMM R29,GETCMD
+        JUMPABS R29
+RET_5:
+        MOVE R1,R11           ; R11 = guess
+        LOADIMM R17,0         ; found = 0
+        LOADIMM R12,SECRET
+        LOADIMM R13,REVEALED
+        LOADIMM R14,5
+SCAN_LOOP:
+        LOAD R12,R15
+        MOVE R11,R26
+        SUB R15,R26           ; Z if letter == guess
+        JUMPRIMMZ SCAN_HIT
+        JUMPRIMM SCAN_NEXT
+SCAN_HIT:
+        LOADIMM R18,1
+        STORE R18,R13         ; revealed[i] = 1
+        LOADIMM R17,1         ; found = 1
+SCAN_NEXT:
+        LOADIMM R27,1
+        ADD R27,R12           ; R12 = R12+1 (clobbers R27, flags)
+        LOADIMM R27,1
+        ADD R27,R13           ; R13 = R13+1 (clobbers R27, flags)
+        LOADIMM R26,1
+        SUB R14,R26           ; R26 = R14-1
+        MOVE R26,R14          ; Z set if result zero
+        JUMPRIMMZ SCAN_DONE
+        JUMPRIMM SCAN_LOOP
+SCAN_DONE:
+        LOADIMM R26,0
+        SUB R17,R26           ; Z set if R17 is zero
+        JUMPRIMMZ WAS_MISS
+        LOADIMM R1,MSG_HIT    ; print MSG_HIT
+        LOADIMM R30,RET_6     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_6:
+        JUMPRIMM CHECK_WIN
+WAS_MISS:
+        LOADIMM R1,MSG_MISS   ; print MSG_MISS
+        LOADIMM R30,RET_7     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_7:
+        LOADIMM R27,1
+        ADD R27,R10           ; R10 = R10+1 (clobbers R27, flags)
+        LOADIMM R26,6
+        SUB R10,R26           ; C set while wrong < 6
+        JUMPRIMMC CHECK_WIN
+        LOADIMM R1,MSG_LOSE   ; print MSG_LOSE
+        LOADIMM R30,RET_8     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_8:
+        LOADIMM R1,MSG_WAS    ; print MSG_WAS
+        LOADIMM R30,RET_9     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_9:
+        LOADIMM R29,HALT      ; goto HALT
+        JUMPABS R29
+CHECK_WIN:
+        LOADIMM R16,1         ; assume all revealed
+        LOADIMM R13,REVEALED
+        LOADIMM R14,5
+WIN_LOOP:
+        LOAD R13,R2
+        LOADIMM R26,0
+        SUB R2,R26            ; Z set if R2 is zero
+        JUMPRIMMZ WIN_NOTYET
+        JUMPRIMM WIN_NEXT
+WIN_NOTYET:
+        LOADIMM R16,0
+WIN_NEXT:
+        LOADIMM R27,1
+        ADD R27,R13           ; R13 = R13+1 (clobbers R27, flags)
+        LOADIMM R26,1
+        SUB R14,R26           ; R26 = R14-1
+        MOVE R26,R14          ; Z set if result zero
+        JUMPRIMMZ WIN_DONE
+        JUMPRIMM WIN_LOOP
+WIN_DONE:
+        LOADIMM R26,0
+        SUB R16,R26           ; Z set if R16 is zero
+        JUMPRIMMZ TURN        ; not finished: next turn
+        LOADIMM R1,MSG_WIN    ; print MSG_WIN
+        LOADIMM R30,RET_10    ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_10:
+        LOADIMM R1,MSG_WAS    ; print MSG_WAS
+        LOADIMM R30,RET_11    ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_11:
+
+HALT:
+        JUMPRIMM HALT         ; halt: self-jump
+
+; PRINT: R1 = data address of zero-terminated byte string.
+; Clobbers R1,R2,R26,R27. Leaf (no nested call).
+PRINT:
+        LOAD R1,R2            ; R2 = Mem[R1]
+        LOADIMM R26,0
+        SUB R2,R26            ; Z set if R2 is zero
+        JUMPRIMMZ PRINT_DONE
+        STORE R2,R0           ; UART out
+        LOADIMM R27,1
+        ADD R27,R1            ; R1 = R1+1 (clobbers R27, flags)
+        JUMPRIMM PRINT
+PRINT_DONE:
+        JUMPABS R30           ; return
+
+; GETC: poll UART, return byte in R1. Clobbers R26. Leaf.
+GETC:
+        LOAD R0,R1            ; UART in, 0 = none yet
+        LOADIMM R26,0
+        SUB R1,R26            ; Z set if R1 is zero
+        JUMPRIMMZ GETC        ; keep polling
+        JUMPABS R30           ; return
+
+; GETCMD: read one command letter, skipping whitespace,
+; upper-case it, echo it + newline, return it in R1.
+; Saves return address in R28 (calls GETC). Clobbers R1,R2,R26,R27.
+GETCMD:
+        MOVE R30,R28          ; save return address
+GETCMD_LOOP:
+        LOADIMM R30,RET_12    ; call GETC
+        LOADIMM R29,GETC
+        JUMPABS R29
+RET_12:
+        LOADIMM R26,10
+        SUB R1,R26            ; R26=R1-10: Z if equal, C if R1<10
+        JUMPRIMMZ GETCMD_LOOP ; skip newline
+        LOADIMM R26,13
+        SUB R1,R26            ; R26=R1-13: Z if equal, C if R1<13
+        JUMPRIMMZ GETCMD_LOOP ; skip CR
+        LOADIMM R26,32
+        SUB R1,R26            ; R26=R1-32: Z if equal, C if R1<32
+        JUMPRIMMZ GETCMD_LOOP ; skip space
+        LOADIMM R26,97
+        SUB R1,R26            ; C set if below 'a'
+        JUMPRIMMC GETCMD_ECHO
+        LOADIMM R26,123
+        SUB R1,R26            ; C set if 'a'..'z'
+        JUMPRIMMC GETCMD_UPPER
+        JUMPRIMM GETCMD_ECHO
+GETCMD_UPPER:
+        LOADIMM R26,32
+        SUB R1,R26            ; R26 = R1-32
+        MOVE R26,R1           ; upper-case
+GETCMD_ECHO:
+        STORE R1,R0           ; echo
+        LOADIMM R2,10         ; newline in R2: R1 holds the return value
+        STORE R2,R0
+        MOVE R28,R30          ; restore return address
+        JUMPABS R30           ; return

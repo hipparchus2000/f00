@@ -18,6 +18,16 @@ Try these sample programs in the `examples/` folder:
 - `memory-test.f00` - Memory read/write verification
 - `fibonacci.f00` - Fibonacci sequence generator
 
+### Program library and monitor/DOS
+`programs/` holds hangman, guess, wumpus-lite,
+arithmetic quiz, banner and a monitor/DOS (help/dir/load/run over
+UART, unified memory so loaded programs execute). Sources, assembled
+images, manifest with exact expected outputs:
+`python3 tools/build_programs.py`. Instruction test
+suite (every opcode, flags, branches, traps, MMU, protection) in
+`tests/instruction/`; memory map and Tang Nano 9K
+boot sequence in `documentation/MEMORY-MAP.md`.
+
 ## 📁 Project Structure
 
 ```
@@ -34,7 +44,8 @@ F00-CPU-Project/
 ├── documentation/            # Technical documentation
 │   ├── F00-CPU-Programmers-Reference.md  # Complete ISA reference
 │   └── ...                  # Additional docs
-├── tools/                    # Development tools (future)
+├── tools/                    # Golden ISA model + web IDE tests
+├── vhdl-implementation/      # Complete VHDL CPU + verification
 └── archive/                  # Historical/reference files
     ├── original-abel/        # Original Abel HDL source
     ├── original-c-tools/     # Original C assembler/simulator
@@ -46,7 +57,7 @@ F00-CPU-Project/
 ## 🎯 F00 CPU Overview
 
 The F00 is a **16-bit Harvard architecture** embedded CPU designed for:
-- **FPGA implementation** (13,000 gates target)
+- **FPGA implementation** (portable VHDL, block-RAM friendly)
 - **Real-time applications** (no virtual memory overhead)
 - **Educational use** (clean, simple instruction set)
 - **Embedded systems** (multimedia, consumer electronics)

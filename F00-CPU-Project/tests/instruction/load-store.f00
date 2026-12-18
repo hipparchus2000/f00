@@ -1,0 +1,16 @@
+; LOAD/STORE addressing, data WORD image, UART store.
+CODEORG 0
+        LOADIMM R0,32767
+        LOADIMM R1,0x4000
+        LOADIMM R2,0xABCD
+        STORE R2,R1
+        LOAD R1,R3
+        LOADIMM R4,DATAWORD
+        LOAD R4,R5
+        LOADIMM R6,88
+        STORE R6,R0
+        LOADIMM R7,10
+        STORE R7,R0
+HALT:   JUMPRIMM HALT
+DATAORG 0x200
+DATAWORD: WORD 0xBEEF

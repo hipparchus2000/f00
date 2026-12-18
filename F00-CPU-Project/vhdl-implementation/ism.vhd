@@ -8,7 +8,8 @@
 -- so conditional jumps are actually conditional; SUPERSWAP/JUMPRIMMO
 -- output cases added; INTERRUPT entry sequence added; illegal opcode
 -- asserts UC_LOAD_ILLEGAL. See DESIGN-DECISIONS.md. Control unit only:
--- no datapath/ALU/register file in this tree yet.
+-- Rotate/shift-through-carry sequences added 18 Dec 2026 when the
+-- datapath was completed (f00_cpu.vhd); see DESIGN-DECISIONS.md.
 
 library IEEE;
 use IEEE.std_logic_1164.all;
@@ -121,6 +122,12 @@ architecture behavioral of ism is
         -- Shift Instructions
         SHIFTL1, SHIFTL2, SHIFTL3,
         SHIFTR1, SHIFTR2, SHIFTR3,
+        ROTATEL1, ROTATEL2, ROTATEL3,
+        ROTATER1, ROTATER2, ROTATER3,
+        SHIFTLC1, SHIFTLC2, SHIFTLC3,
+        SHIFTRC1, SHIFTRC2, SHIFTRC3,
+        ROTATELC1, ROTATELC2, ROTATELC3,
+        ROTATERC1, ROTATERC2, ROTATERC3,
         -- Jump Instructions
         JUMPABS1, JUMPABS2,
         JUMPREL1, JUMPREL2,
@@ -165,6 +172,12 @@ architecture behavioral of ism is
     constant OPCODE_AND      : std_logic_vector(5 downto 0) := "100001";  -- 33
     constant OPCODE_OR       : std_logic_vector(5 downto 0) := "100010";  -- 34
     constant OPCODE_NOT      : std_logic_vector(5 downto 0) := "100011";  -- 35
+    constant OPCODE_ROTATEL  : std_logic_vector(5 downto 0) := "100101";  -- 37
+    constant OPCODE_ROTATER  : std_logic_vector(5 downto 0) := "100110";  -- 38
+    constant OPCODE_SHIFTLC  : std_logic_vector(5 downto 0) := "100111";  -- 39
+    constant OPCODE_SHIFTRC  : std_logic_vector(5 downto 0) := "101000";  -- 40
+    constant OPCODE_ROTATELC : std_logic_vector(5 downto 0) := "101001";  -- 41
+    constant OPCODE_ROTATERC : std_logic_vector(5 downto 0) := "101010";  -- 42
     constant OPCODE_SYSCALL  : std_logic_vector(5 downto 0) := "110000";  -- 48
     
     -- Format constants
@@ -236,6 +249,18 @@ begin
                         next_state <= SHIFTL1;
                     when OPCODE_SHIFTR =>
                         next_state <= SHIFTR1;
+                    when OPCODE_ROTATEL =>
+                        next_state <= ROTATEL1;
+                    when OPCODE_ROTATER =>
+                        next_state <= ROTATER1;
+                    when OPCODE_SHIFTLC =>
+                        next_state <= SHIFTLC1;
+                    when OPCODE_SHIFTRC =>
+                        next_state <= SHIFTRC1;
+                    when OPCODE_ROTATELC =>
+                        next_state <= ROTATELC1;
+                    when OPCODE_ROTATERC =>
+                        next_state <= ROTATERC1;
                     when OPCODE_JUMPABS =>
                         next_state <= JUMPABS1;
                     when OPCODE_JUMPREL =>
@@ -348,6 +373,25 @@ begin
             when SHIFTR3 =>
                 next_state <= IFETCH1;
 
+            when ROTATEL1 => next_state <= ROTATEL2;
+            when ROTATEL2 => next_state <= ROTATEL3;
+            when ROTATEL3 => next_state <= IFETCH1;
+            when ROTATER1 => next_state <= ROTATER2;
+            when ROTATER2 => next_state <= ROTATER3;
+            when ROTATER3 => next_state <= IFETCH1;
+            when SHIFTLC1 => next_state <= SHIFTLC2;
+            when SHIFTLC2 => next_state <= SHIFTLC3;
+            when SHIFTLC3 => next_state <= IFETCH1;
+            when SHIFTRC1 => next_state <= SHIFTRC2;
+            when SHIFTRC2 => next_state <= SHIFTRC3;
+            when SHIFTRC3 => next_state <= IFETCH1;
+            when ROTATELC1 => next_state <= ROTATELC2;
+            when ROTATELC2 => next_state <= ROTATELC3;
+            when ROTATELC3 => next_state <= IFETCH1;
+            when ROTATERC1 => next_state <= ROTATERC2;
+            when ROTATERC2 => next_state <= ROTATERC3;
+            when ROTATERC3 => next_state <= IFETCH1;
+
             -- Jump instruction states
             when JUMPABS1 =>
                 next_state <= JUMPABS2;
@@ -453,6 +497,24 @@ begin
             when SHIFTR1     => CURRENT_STATE_OUT <= x"A3";
             when SHIFTR2     => CURRENT_STATE_OUT <= x"A4";
             when SHIFTR3     => CURRENT_STATE_OUT <= x"A5";
+            when ROTATEL1    => CURRENT_STATE_OUT <= x"E0";
+            when ROTATEL2    => CURRENT_STATE_OUT <= x"E1";
+            when ROTATEL3    => CURRENT_STATE_OUT <= x"E2";
+            when ROTATER1    => CURRENT_STATE_OUT <= x"E3";
+            when ROTATER2    => CURRENT_STATE_OUT <= x"E4";
+            when ROTATER3    => CURRENT_STATE_OUT <= x"E5";
+            when SHIFTLC1    => CURRENT_STATE_OUT <= x"E6";
+            when SHIFTLC2    => CURRENT_STATE_OUT <= x"E7";
+            when SHIFTLC3    => CURRENT_STATE_OUT <= x"E8";
+            when SHIFTRC1    => CURRENT_STATE_OUT <= x"E9";
+            when SHIFTRC2    => CURRENT_STATE_OUT <= x"EA";
+            when SHIFTRC3    => CURRENT_STATE_OUT <= x"EB";
+            when ROTATELC1   => CURRENT_STATE_OUT <= x"EC";
+            when ROTATELC2   => CURRENT_STATE_OUT <= x"ED";
+            when ROTATELC3   => CURRENT_STATE_OUT <= x"EE";
+            when ROTATERC1   => CURRENT_STATE_OUT <= x"EF";
+            when ROTATERC2   => CURRENT_STATE_OUT <= x"F0";
+            when ROTATERC3   => CURRENT_STATE_OUT <= x"F1";
             when JUMPABS1    => CURRENT_STATE_OUT <= x"B0";
             when JUMPABS2    => CURRENT_STATE_OUT <= x"B1";
             when JUMPREL1    => CURRENT_STATE_OUT <= x"B2";
@@ -573,7 +635,9 @@ begin
                     when OPCODE_MOVE | OPCODE_LOAD | OPCODE_STORE |
                          OPCODE_LOADIMM | OPCODE_ADD | OPCODE_SUB |
                          OPCODE_AND | OPCODE_OR | OPCODE_NOT |
-                         OPCODE_SHIFTL | OPCODE_SHIFTR | OPCODE_JUMPABS |
+                         OPCODE_SHIFTL | OPCODE_SHIFTR | OPCODE_ROTATEL | OPCODE_ROTATER |
+                         OPCODE_SHIFTLC | OPCODE_SHIFTRC | OPCODE_ROTATELC |
+                         OPCODE_ROTATERC | OPCODE_JUMPABS |
                          OPCODE_JUMPREL | OPCODE_JUMPRIMM |
                          OPCODE_JUMPRIMMC | OPCODE_JUMPRIMMZ |
                          OPCODE_JUMPRIMMO | OPCODE_SYSCALL |
@@ -756,6 +820,28 @@ begin
                 ENABLE_SHIFT_OUT_TO_CARRY_IN <= '1';
 
             when SHIFTR3 =>
+                ENABLE_RESULT_TO_BUS        <= '1';
+                WRITE_TO_REGISTERS          <= '1';
+                UPDATE_FLAGS                <= '1';
+
+            -- Rotate / shift-through-carry (same shape as SHIFTL/R)
+            when ROTATEL1 | SHIFTLC1 | ROTATELC1 =>
+                ENABLE_DOWN_REGADDR_TO_REG  <= '1';
+                ENABLE_REGISTERS_TO_BUS     <= '1';
+                ENABLE_LOAD_SHIFT           <= '1';
+                SHIFT_LEFT_NOT_RIGHT        <= '1';
+            when ROTATER1 | SHIFTRC1 | ROTATERC1 =>
+                ENABLE_DOWN_REGADDR_TO_REG  <= '1';
+                ENABLE_REGISTERS_TO_BUS     <= '1';
+                ENABLE_LOAD_SHIFT           <= '1';
+                SHIFT_LEFT_NOT_RIGHT        <= '0';
+            when ROTATEL2 | ROTATER2 | SHIFTLC2 | SHIFTRC2 |
+                 ROTATELC2 | ROTATERC2 =>
+                ENABLE_UP_REGADDR_TO_REG    <= '1';
+                ENABLE_SHIFTER_TO_RESULT    <= '1';
+                ENABLE_SHIFT_OUT_TO_CARRY_IN <= '1';
+            when ROTATEL3 | ROTATER3 | SHIFTLC3 | SHIFTRC3 |
+                 ROTATELC3 | ROTATERC3 =>
                 ENABLE_RESULT_TO_BUS        <= '1';
                 WRITE_TO_REGISTERS          <= '1';
                 UPDATE_FLAGS                <= '1';

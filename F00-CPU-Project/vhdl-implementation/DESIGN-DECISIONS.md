@@ -65,3 +65,91 @@ cd F00-CPU-Project/vhdl-implementation
 Analyses `ism.vhd`, `control.vhd`, `ism_directed_tb.vhd` with
 `--std=08`, elaborates and runs the directed testbench. Expected:
 every check PASS and `DIRECTED TESTS: ALL PASS`.
+
+## Completion — 18 Dec 2026 (Jeff: "lets finish f00 as vhdl")
+
+The polish changes above had **not** rippled to the web IDE or
+simulator. Reconciling all four descriptions found:
+
+- VHDL decode: 6-bit opcode in bits 15..10 (polish decision 1).
+- Web IDE assembler: emitted `format<<14 | opcode<<10`, double-
+  counting the format bits. For opcodes < 16 that produced words the
+  VHDL decodes as different instructions (MOVE assembled to OR);
+  for opcodes >= 32 it accidentally matched the VHDL.
+- Web IDE simulator: decoded only bits 13..10 as opcode, so
+  AND/OR/NOT/SUPERSWAP/SYSCALL/rotates could never execute (they
+  decoded as STORE/MOVE/SHIFTL/LOAD). The disassembler already used
+  the canonical 6-bit field.
+- Programmer's Reference: format diagrams showed 2 format bits plus
+  a 6-bit opcode (18 bits total); encoding strings likewise.
+- Assembler JUMPRIMM with a label emitted the absolute address, not
+  the PC-relative offset the simulator/VHDL use, so label jumps
+  (including every `HALT: JUMPRIMM HALT`) went to the wrong place.
+- Simulator memory was unified (ROM below 0x8000, RAM above) rather
+  than Harvard; SYSCALL did not save the return PC and landed at
+  SR2+1; illegal instructions halted instead of trapping; flag
+  updates cleared carry on logic ops and shifts-right.
+
+**Canonical encoding** is the VHDL one: opcode bits 15..10,
+operand1 bits 9..5, operand2 bits 4..0, destination operand2,
+JUMPRIMM* signed 10-bit offset from the jump's own PC, LOADIMM
+immediate in the following word. Assembler, simulator, disassembler,
+Reference and golden model (`tools/f00_golden.py`) now all implement
+exactly that, plus identical semantics for flags, traps, MMU and
+SUPERSWAP. `examples/fibonacci.f00` was rewritten: its counter-
+restore logic printed `0` forever under correct semantics.
+
+### Datapath completion decisions
+
+9. **Architecture.** ISM remains the sequencer; `f00_cpu.vhd`
+   datapath executes architecturally on each instruction's terminal
+   state. Portable VHDL only — the Xilinx-IP top sketch was replaced
+   by a real top (`f00_cpu_top.vhd`, core + UART decode).
+10. **Rotate/shift-through-carry** ISM sequences added (opcodes
+    37–42 had none). SHIFTLC/ROTATELC and SHIFTRC/ROTATERC are the
+    same 17-bit rotate-through-carry under two mnemonics.
+11. **Flags.** USR bit0 carry, bit1 zero, bit2 overflow (Reference
+    left overflow homeless). ADD/SUB set C/Z/V, SUB carry = borrow;
+    logic sets Z only; shifts/rotates set C/Z.
+12. **Traps.** SYSCALL/illegal/MMU-fault/interrupt push the return
+    PC at data-memory [SR1] and increment SR1 (SR1 = trap stack
+    pointer), set supervisor, clear interrupt-enable, PC ← SR2.
+    SYSCALL return PC is PC+1 and sets softint, clears
+    freeze/illegal; illegal/fault set the illegal bit; interrupt is
+    taken only when interrupt-enable is set, sampled between
+    instructions. No dedicated stack pointer register.
+13. **MMU.** 512 entries as the Reference says; entry format
+    defined here (valid / write-enable / physical page), accessed
+    via SUPERSWAP SR3 (index, bit8 = code table) and SR4 (entry).
+    All invalid at reset. Faults trap as illegal.
+14. **User-mode return** is explicit: clear the supervisor bit via
+    SUPERSWAP SR0. Jumps do not restore user mode (Reference
+    corrected). Freeze bit halts architectural progress until an
+    enabled interrupt or reset.
+15. **JUMPREL** register offset is signed. **WORD/DATAORG** data
+    goes to data memory (Harvard), in assembler, simulator and
+    golden model alike.
+
+### Verification
+
+`verify/run_golden.py`: 4 example programs, directed
+syscall/illegal/interrupt/MMU-user/MMU-fault/shifts/jumps programs
+and 20 randomised programs run on the VHDL CPU under GHDL and
+compared against the golden model (registers, USR, SR0, PC, UART,
+data-memory checksum). `tools/test_web_ide.js` runs the same
+examples through the web IDE assembler+simulator headlessly.
+ISM directed tests (37 checks) still pass. No synthesis run yet:
+LUT/Fmax figures in the README are labelled estimates.
+
+16. **Unified memory (Jeff, 18 Dec 2026).** Harvard ports, von
+    Neumann backing: the SoC maps instruction fetch and data access
+    to the same physical RAM so the monitor/DOS can load and run
+    programs (self-modifying code possible). The web IDE simulator
+    models the same single array; the golden model keeps separate
+    memories by default with a unified mode for program tests. Tang
+    Nano 9K map, PSRAM banking, boot sequence and stretch
+    peripherals (HDMI console, PS/2 keyboard) are recorded in
+    `documentation/MEMORY-MAP.md`. BSRAM (468 Kbit) holds a
+    generic-sized RAM window (8K words default in the SoC); the
+    8 MB PSRAM is banked expansion/RAM disk/framebuffer, controller
+    not yet implemented.

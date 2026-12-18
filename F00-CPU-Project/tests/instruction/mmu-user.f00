@@ -1,0 +1,24 @@
+; MMU: code page 0 identity, data page 0 -> physical page 0x40.
+        LOADIMM R1,0x8000
+        SUPERSWAP SR1,R1
+        LOADIMM R1,HANDLER
+        SUPERSWAP SR2,R1
+        LOADIMM R1,0x100
+        SUPERSWAP SR3,R1
+        LOADIMM R1,0x8000
+        SUPERSWAP SR4,R1
+        LOADIMM R1,0x000
+        SUPERSWAP SR3,R1
+        LOADIMM R1,0xC040
+        SUPERSWAP SR4,R1
+        LOADIMM R1,0
+        SUPERSWAP SR0,R1
+        LOADIMM R2,0x1234
+        LOADIMM R3,0x0010
+        STORE R2,R3
+        LOAD R3,R4
+        LOADIMM R6,0x600D
+HALT:   JUMPRIMM HALT
+HANDLER:
+        LOADIMM R7,0xBAD
+        JUMPRIMM HALT

@@ -1,0 +1,18 @@
+; User-mode SUPERSWAP traps; supervisor reg > 4 traps.
+        LOADIMM R1,0x8000
+        SUPERSWAP SR1,R1
+        LOADIMM R1,HANDLER
+        SUPERSWAP SR2,R1
+        LOADIMM R1,0x100
+        SUPERSWAP SR3,R1
+        LOADIMM R1,0x8000
+        SUPERSWAP SR4,R1
+        LOADIMM R1,0
+        SUPERSWAP SR0,R1
+        SUPERSWAP SR1,R5
+        LOADIMM R6,0xBAD
+HALT:   JUMPRIMM HALT
+HANDLER:
+        LOADIMM R7,0x600D
+        SUPERSWAP SR0,R8
+        JUMPRIMM HALT

@@ -48,7 +48,7 @@ HELLO:  LOADIMM R0, 32767     ; Load UART address (0x7FFF)
         STORE R1, R0
         
         ; Add a small delay loop to make output visible
-        LOADIMM R2, 1000      ; Load delay counter
+        LOADIMM R2, 200       ; Load delay counter
 DELAY:  LOADIMM R3, 1         ; Decrement value
         SUB R2, R3            ; R3 = R2 - R3 = R2 - 1
         MOVE R3, R2           ; R2 = R3 (update counter)

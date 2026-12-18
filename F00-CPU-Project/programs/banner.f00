@@ -1,0 +1,171 @@
+; banner.f00 - prints a big F00 banner on the UART and halts.
+; No input. The simplest possible test that code, data strings
+; and UART output all work.
+;
+; Register convention (all programs in this folder):
+;   R0 = 0x7FFF UART address, always.  R26/R27 = scratch.
+;   R29 = subroutine/goto target, R30 = return address.
+;   R28/R25 = saved return address for nested calls (where used).
+;   State lives in R10-R24. PRINT/GETC are leaf subroutines.
+; Data strings are WORD byte values in data memory from
+; 0x1000, zero-terminated. The assembler gives a label before
+; WORD the current code PC, so each data item is preceded by
+; CODEORG <its data address> to make the label usable with
+; LOADIMM. WORD itself writes to data memory (DATAORG pointer).
+
+DATAORG 4096            ; data image starts at 0x1000
+CODEORG 4096          ; label value = data address (see header)
+LINE0: WORD 70   ; "FFFFF  0000   0000\n"
+        WORD 70   ; 'F'
+        WORD 70   ; 'F'
+        WORD 70   ; 'F'
+        WORD 70   ; 'F'
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4116          ; label value = data address (see header)
+LINE1: WORD 70   ; "F     0    0 0    0\n"
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4137          ; label value = data address (see header)
+LINE2: WORD 70   ; "FFFF  0    0 0    0\n"
+        WORD 70   ; 'F'
+        WORD 70   ; 'F'
+        WORD 70   ; 'F'
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4158          ; label value = data address (see header)
+LINE3: WORD 70   ; "F     0    0 0    0\n"
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+CODEORG 4179          ; label value = data address (see header)
+LINE4: WORD 70   ; "F      0000   0000\n"
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 32   ; space
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 48   ; '0'
+        WORD 10   ; newline
+        WORD 0   ; terminator
+
+; ---- code ----
+CODEORG 0
+START:
+        LOADIMM R0,32767      ; R0 = UART address 0x7FFF
+        LOADIMM R1,LINE0      ; print LINE0
+        LOADIMM R30,RET_1     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_1:
+        LOADIMM R1,LINE1      ; print LINE1
+        LOADIMM R30,RET_2     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_2:
+        LOADIMM R1,LINE2      ; print LINE2
+        LOADIMM R30,RET_3     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_3:
+        LOADIMM R1,LINE3      ; print LINE3
+        LOADIMM R30,RET_4     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_4:
+        LOADIMM R1,LINE4      ; print LINE4
+        LOADIMM R30,RET_5     ; call PRINT
+        LOADIMM R29,PRINT
+        JUMPABS R29
+RET_5:
+
+HALT:
+        JUMPRIMM HALT         ; halt: self-jump
+
+; PRINT: R1 = data address of zero-terminated byte string.
+; Clobbers R1,R2,R26,R27. Leaf (no nested call).
+PRINT:
+        LOAD R1,R2            ; R2 = Mem[R1]
+        LOADIMM R26,0
+        SUB R2,R26            ; Z set if R2 is zero
+        JUMPRIMMZ PRINT_DONE
+        STORE R2,R0           ; UART out
+        LOADIMM R27,1
+        ADD R27,R1            ; R1 = R1+1 (clobbers R27, flags)
+        JUMPRIMM PRINT
+PRINT_DONE:
+        JUMPABS R30           ; return

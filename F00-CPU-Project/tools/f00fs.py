@@ -61,7 +61,7 @@ ENTRY_ADDR = 0x2000
 DATA_ADDR = 0x3000
 PROGRAMS = ('hangman', 'guess', 'wumpus', 'quiz', 'banner', 'monitor',
             'edit', 'vi', 'calc', 'wordpro', 'basic', 'forth', 'advent', 'trek', 'robots', 'snake', 'blocks', 'hex', 'grep', 'sort', 'wc', 'term',
-            'cal', 'rpn', 'disasm')
+            'cal', 'rpn', 'disasm', 'music')
 
 _NAME_RE = re.compile(r"^[A-Z0-9$%'\-_@~`!(){}^#&]{1,8}"
                       r"(\.[A-Z0-9$%'\-_@~`!(){}^#&]{1,3})?$")
@@ -486,6 +486,7 @@ README_TXT = (
     'Languages: BASIC FORTH\r\n'
     'Games: HANGMAN GUESS WUMPUS QUIZ ADVENT TREK ROBOTS\r\n'
     '       SNAKE BLOCKS BANNER\r\n'
+    'Sound: MUSIC (AY 3-channel demo, HDMI/WebAudio)\r\n'
     'Utilities: HEX GREP SORT WC TERM CAL RPN DISASM MONITOR\r\n'
     'Files on A: (SD) or R: (RAM disk), 8.3 names.\r\n'
     '.F00 format: 16-byte F00P header, code at 2000 hex,\r\n'

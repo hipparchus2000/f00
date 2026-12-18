@@ -123,3 +123,47 @@ Screen/PS/2/PSRAM VHDL does not exist yet — this contract is
 what it must match. Programs run in supervisor mode (no MMU
 confinement yet). FAT16 only, root directory only, 8.3 names.
 RAM disk contents vanish at power-off, as RAM disks do.
+
+
+## Sound: AY-3-8910-style synth at 0x7FE0
+
+Three square-wave tone channels, a noise generator, mixer
+enables, 16-level logarithmic volume per channel and a
+16-shape envelope generator, modelled on the AY-3-8910
+(Jeff, 18 Dec 2026). Registers R0–R15 sit at `0x7FE0`–`0x7FEF`,
+one word per register, low byte used; programs poke them
+directly (no SYSCALL needed), e.g. from BASIC
+`POKE &H7FE0,240` or in app code `poke(0x7FE0, 240)`.
+
+| Reg | Meaning |
+|---|---|
+| R0/R1, R2/R3, R4/R5 | Tone period A/B/C, 12-bit (low, high nibble) |
+| R6 | Noise period, 5-bit |
+| R7 | Mixer: bits 0–2 tone A/B/C disable, bits 3–5 noise A/B/C disable (1 = off) |
+| R8/R9/R10 | Amplitude A/B/C: bits 0–3 level 0–15, bit 4 = use envelope |
+| R11/R12 | Envelope period, 16-bit (low, high) |
+| R13 | Envelope shape CONT/ATT/ALT/HOLD (bits 3–0); writing restarts the envelope |
+| R14/R15 | Stored, unused (real AY I/O ports not fitted) |
+
+AY clock 1.6875 MHz (27 MHz ÷ 16). Tone frequency =
+105468.75 ÷ period Hz, so period 240 ≈ 439.5 Hz (A4),
+period 403 ≈ 261.7 Hz (C4). Reset state: R7 = 0x3F, all
+channels off. Reads return the stored value masked to the
+register width, as on the real chip.
+
+Output: 48 kHz stereo, ABC spread (left = A + B/2,
+right = C + B/2), DC-blocked. On the Tang Nano the samples
+go into HDMI data islands (audio sample packets + ACR
+N=6144/CTS=27000, exact at the 27 MHz pixel clock, plus AVI
+and Audio InfoFrames), so sound comes out of the TV/monitor
+speakers. In the web IDE the same registers drive WebAudio
+(square oscillators + noise buffer); in the Python simulator
+`tools/f00_system.py` they are modelled with `ay_render()`.
+
+Deviations from a real AY-3-8910, honestly: the envelope
+steps at AYCLK/(16×EP) where the real chip's 32-step cycle
+runs at AYCLK/(256×EP), so envelope shapes run twice as
+fast for the same EP (halve EP for AY-identical timing);
+the volume curve is a ~3 dB/step approximation of the AY's
+DAC; period 0 is treated as 1; no I/O ports. Try `MUSIC`
+for a three-channel demo; SNAKE and BLOCKS blip.

@@ -26,7 +26,8 @@ const cut = src.indexOf('// Global instances');
 eval(src.slice(0, cut) + '\nglobal.__F00Assembler = F00Assembler;' +
      '\nglobal.__F00Simulator = F00Simulator; global.__OPCODES = OPCODES;' +
      '\nglobal.__DOS_IMAGE = DOS_IMAGE;' +
-     '\nglobal.__textToScancodes = textToScancodes;');
+     '\nglobal.__textToScancodes = textToScancodes;' +
+     '\nglobal.__AySound = AySound;');
 
 let fails = 0;
 function check(cond, msg) {
@@ -343,6 +344,32 @@ HANDLER:
   check(html.includes('if (r < SCREEN_H - 1)') &&
         html.includes('height: calc(25 * 1.2em)'),
         'renderer/CSS: exactly 25 rows, no trailing newline');
+}
+
+// AY sound: register masking, tone frequency, envelope shapes,
+// MMIO routing through the simulator (headless: no AudioContext).
+{
+  const ay = new global.__AySound();
+  check(ay.read(7) === 0x3F, 'AY reset mixer all off');
+  ay.write(1, 0xFF);
+  check(ay.read(1) === 0x0F, 'AY R1 masked to 4 bits');
+  ay.write(0, 240); ay.write(1, 0);
+  check(Math.abs(ay.toneHz(0) - 439.45) < 0.1,
+        'AY tone period 240 = 439.5 Hz');
+  ay.write(11, 100); ay.write(12, 0);
+  ay.envStart = 1000;
+  ay.write(13, 0); ay.envStart = 1000;   // decay, hold 0
+  check(ay.envLevelAt(1000) === 15, 'AY envelope decay starts 15');
+  check(ay.envLevelAt(100000) === 0, 'AY envelope shape 0 ends 0');
+  ay.write(13, 13); ay.envStart = 1000;  // attack, hold max
+  check(ay.envLevelAt(100000) === 15, 'AY envelope shape 13 holds 15');
+  const sim = new global.__F00Simulator();
+  sim.writeDataMem(0x7FE0, 240);
+  sim.writeDataMem(0x7FE7, 0x3E);
+  check(sim.readDataMem(0x7FE7) === 0x3E, 'AY MMIO write/read');
+  check(sim.ram[0x7FE0] === 0, 'AY MMIO does not land in RAM');
+  sim.ay.ensureContext();   // no AudioContext in node: no throw
+  check(!sim.ay.ctx, 'AY headless: no AudioContext, silent');
 }
 
 console.log(fails === 0 ? 'WEB IDE TESTS: ALL PASS'

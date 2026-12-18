@@ -1723,6 +1723,7 @@ register('SORT', 'sort lines')
 register('GREP', 'grep')
 register('HEX', 'hex editor')
 register('SNAKE', 'snake game')
+register('MUSIC', 'AY 3-channel music demo')
 register('ROBOTS', 'robots game')
 register('TREK', 'Star Trek game')
 

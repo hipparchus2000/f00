@@ -106,6 +106,17 @@ def draw():
         i = i + 1
 
 
+def blip(period):
+    # AY channel A blip with envelope decay (0x7FE0 registers)
+    poke(0x7FE0, period & 255)
+    poke(0x7FE1, period >> 8)
+    poke(0x7FE7, 0x3E)
+    poke(0x7FE8, 0x10)
+    poke(0x7FEB, 200)
+    poke(0x7FEC, 0)
+    poke(0x7FED, 0)
+
+
 def lock_piece():
     global score, lines_done
     i = 0
@@ -128,6 +139,7 @@ def lock_piece():
         if full:
             lines_done = lines_done + 1
             score = score + 100
+            blip(202)
             yy = y
             while yy > 0:
                 memcpyb(well, yy * W, well, (yy - 1) * W, W)

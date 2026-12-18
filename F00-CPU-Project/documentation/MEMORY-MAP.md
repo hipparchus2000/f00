@@ -31,6 +31,7 @@ invents pin numbers.
 | `0x1000`–`0x1FFF` | Program data / workspace (program library data at `0x1000`) |
 | `0x2000`–`0x3FFF` | Loaded program area (monitor `L`/`R` at `0x2000`, inside 16K-word BSRAM) |
 | `0x4000`–`0x7FEF` | Expansion (PSRAM window / larger RAM builds) |
+| `0x7FE0`–`0x7FEF` | AY-3-8910-style sound registers R0–R15 (see `documentation/DOS.md`) |
 | `0x7FF0`–`0x7FF7` | SD-card controller MMIO (see `vhdl-implementation/soc/README.md`) |
 | `0x7FF8` | PSRAM bank register |
 | `0x7FF9`–`0x7FFE` | Console/screen/keyboard MMIO (see `documentation/DOS.md`) |

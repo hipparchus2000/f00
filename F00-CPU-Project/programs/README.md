@@ -48,8 +48,9 @@ and keyboard services via the DOS SYSCALL API, see
 | `advent.f00` | Colossal Cave style adventure: lamp, key, gold, dragon |
 | `trek.f00` | Star Trek: Klingons, phasers, torpedoes, starbases |
 | `robots.f00` | bsdgames robots: scrap heaps, teleport, levels |
-| `snake.f00` | Snake, arrows/WASD |
-| `blocks.f00` | Falling blocks, line clears |
+| `snake.f00` | Snake, arrows/WASD, AY blips |
+| `blocks.f00` | Falling blocks, line clears, AY blips |
+| `music.f00` | AY-3-8910-style 3-channel music demo (Ode to Joy, envelope + noise) |
 | `hex.f00` | Hex editor/dump |
 | `grep.f00` / `sort.f00` / `wc.f00` | Text utilities |
 | `term.f00` | UART terminal with XMODEM send/receive |

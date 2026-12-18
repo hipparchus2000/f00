@@ -290,6 +290,14 @@ class TestGames(AppTest):
         self.type('q')
         self.run_to_prompt()
 
+    def test_music_plays_and_stops(self):
+        self.type('MUSIC\n')
+        self.run_until('Ode to Joy')
+        self.type('q')          # any key stops
+        self.run_to_prompt()
+        self.assertGreater(len(self.sys.ay_log), 10)
+        self.assertEqual(self.sys.ay_regs[7], 0x3F)  # silenced
+
     def test_blocks_quit(self):
         self.type('BLOCKS\n')
         self.run_until('BLOCKS')

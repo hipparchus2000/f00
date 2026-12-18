@@ -406,7 +406,8 @@ but only a Gowin run proves fit and 27/81/135 MHz timing.
   refactor of `f00_cpu` for clean Gowin timing.
 - **HDMI electricals**: emulated-LVDS levels through the board's
   AC coupling, +5 V/HPD/EDID handling (none — DVI-style video
-  only, no audio, no EDID read), and sink compatibility beyond
+  only, no EDID read; HDMI audio data islands are now
+  generated — see below — but sink compatibility beyond
   "CEA mode" are unproven. Some TVs are known to reject
   Tang Nano HDMI output that monitors accept.
 - **PS/2 electricals** and keyboard tolerance of 3.3 V pull-ups;
@@ -424,3 +425,31 @@ but only a Gowin run proves fit and 27/81/135 MHz timing.
   (not 256), CONSOLE read mid-scan returns 0 once, BANK stores
   8 bits, attribute byte gains fg/bg/blink meaning, RAM wraps
   at 16K words outside the window.
+
+
+## HDMI audio (18 Dec 2026)
+
+`f00_ay8910.vhd` is an AY-3-8910-style synth (3 square
+channels, noise LFSR, mixer, 16-level log volume, 16-shape
+envelope) at MMIO `0x7FE0`–`0x7FEF`, producing 48 kHz stereo
+samples (ABC spread, DC-blocked) plus a sigma-delta PWM
+fallback output (not pinned out in the board top).
+`f00_hdmi_audio.vhd` inserts HDMI data islands into
+horizontal blanking: audio sample packets every line, ACR
+(N=6144, CTS=27000 — exact for 48 kHz at the 27 MHz pixel
+clock, both derived from the same oscillator), AVI
+InfoFrame (VIC 3) and Audio InfoFrame (2ch L-PCM 48 kHz
+16-bit) once per frame in vertical blanking, with TERC4
+coding, BCH ECC, guard bands and video/data preambles.
+`f00_hdmi_audio_tb.vhd` captures the TMDS stream, decodes
+the islands independently and verifies ECC, ACR values,
+InfoFrame checksums and the audio sample sequence;
+`f00_ay8910_tb.vhd` checks register masking, tone period,
+noise, envelope shapes and the 48 kHz sample rate.
+
+Honest limits: unverified on a real TV/Tang until the board
+arrives. Some sinks are picky about ACR and InfoFrames; if a
+TV stays silent, check ACR acceptance first. Envelope timing
+runs twice as fast as a real AY for the same EP (halve EP
+for AY-identical), the volume curve is a ~3 dB/step
+approximation, and there are no AY I/O ports.

@@ -12,6 +12,17 @@ foody = 10
 score = 0
 
 
+def blip(period):
+    # AY channel A blip with envelope decay (0x7FE0 registers)
+    poke(0x7FE0, period & 255)
+    poke(0x7FE1, period >> 8)
+    poke(0x7FE7, 0x3E)
+    poke(0x7FE8, 0x10)
+    poke(0x7FEB, 200)
+    poke(0x7FEC, 0)
+    poke(0x7FED, 0)
+
+
 def place_food():
     global foodx, foody
     while True:
@@ -102,6 +113,7 @@ def main():
         ny = sy[0] + diry
         if nx <= 0 or nx >= W - 1 or ny <= 0 or ny >= H - 1:
             draw()
+            blip(640)
             puts("\nYou hit the wall! Final score ")
             putn(score)
             putc(10)
@@ -110,6 +122,7 @@ def main():
         while i < length:
             if sx[i] == nx and sy[i] == ny:
                 draw()
+                blip(640)
                 puts("\nYou bit yourself! Final score ")
                 putn(score)
                 putc(10)
@@ -119,6 +132,7 @@ def main():
         if eat and length < 120:
             length = length + 1
             score = score + 10
+            blip(160)
         i = length - 1
         while i > 0:
             sx[i] = sx[i - 1]

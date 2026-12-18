@@ -2,6 +2,13 @@
 -- Translated from ISM.abl to VHDL
 -- Original Abel file created: 10/18/99 22:54:38
 -- VHDL translation by Claude
+-- Polished 18 Dec 2026 (Jeff Davies approval): compile fixes, decode
+-- corrected to opcode=IBUS(15 downto 10), operand1=IBUS(9 downto 5),
+-- operand2=IBUS(4 downto 0) (6+5+5=16, no overlap); flag inputs added
+-- so conditional jumps are actually conditional; SUPERSWAP/JUMPRIMMO
+-- output cases added; INTERRUPT entry sequence added; illegal opcode
+-- asserts UC_LOAD_ILLEGAL. See DESIGN-DECISIONS.md. Control unit only:
+-- no datapath/ALU/register file in this tree yet.
 
 library IEEE;
 use IEEE.std_logic_1164.all;
@@ -16,6 +23,9 @@ entity ism is
         -- Input ports
         IBUS                            : in  std_logic_vector(15 downto 0);  -- Full 16-bit instruction
         INTERRUPT                       : in  std_logic;
+        FLAG_CARRY                      : in  std_logic := '0';
+        FLAG_ZERO                       : in  std_logic := '0';
+        FLAG_OVERFLOW                   : in  std_logic := '0';
         
         -- Output control signals
         ALU_ADD                         : out std_logic;
@@ -77,6 +87,10 @@ entity ism is
         WRITE_ENABLE_REGISTERS          : out std_logic;
         WRITE_MMU                       : out std_logic;
         WRITE_TO_REGISTERS              : out std_logic;
+        ENABLE_UP_REGADDR_TO_REG        : out std_logic;
+        ENABLE_TEMP_TO_ALU              : out std_logic;
+        INCREMENT_PC                    : out std_logic;
+        UPDATE_FLAGS                    : out std_logic;
         -- Additional outputs for debugging and integration
         CURRENT_STATE_OUT               : out std_logic_vector(7 downto 0);
         INSTRUCTION_OPCODE              : out std_logic_vector(5 downto 0);
@@ -116,16 +130,17 @@ architecture behavioral of ism is
         JUMPRIMMO1, JUMPRIMMO2, JUMPRIMMO3,
         -- System Instructions
         SYSCALL1, SYSCALL2,
-        SUPERSWAP1, SUPERSWAP2, SUPERSWAP3
+        SUPERSWAP1, SUPERSWAP2, SUPERSWAP3,
+        INTERRUPT1, INTERRUPT2
     );
     
     signal current_state, next_state : state_type;
     
     -- Instruction decode signals
-    signal instruction_opcode : std_logic_vector(5 downto 0);
+    signal opcode_i : std_logic_vector(5 downto 0);
     signal instruction_format : std_logic_vector(1 downto 0);
-    signal operand1 : std_logic_vector(4 downto 0);
-    signal operand2 : std_logic_vector(4 downto 0);
+    signal operand1_i : std_logic_vector(4 downto 0);
+    signal operand2_i : std_logic_vector(4 downto 0);
     signal short_immediate : std_logic_vector(4 downto 0);
     
     -- Full 16-bit instruction word input (expanded from 6-bit IBUS)
@@ -159,15 +174,15 @@ architecture behavioral of ism is
 begin
     -- Instruction decode - extract fields from 16-bit instruction word
     instruction_format <= IBUS(15 downto 14);
-    instruction_opcode <= IBUS(13 downto 8);
-    operand1 <= IBUS(9 downto 5);
-    operand2 <= IBUS(4 downto 0);
+    opcode_i <= IBUS(15 downto 10);  -- 6-bit opcode (format is top bits of opcode)
+    operand1_i <= IBUS(9 downto 5);
+    operand2_i <= IBUS(4 downto 0);
     short_immediate <= IBUS(4 downto 0);  -- For immediate addressing
 
     -- Connect to output ports for debugging
-    INSTRUCTION_OPCODE <= instruction_opcode;
-    OPERAND1 <= operand1;
-    OPERAND2 <= operand2;
+    INSTRUCTION_OPCODE <= opcode_i;
+    OPERAND1 <= operand1_i;
+    OPERAND2 <= operand2_i;
     
     -- State register process
     state_register: process(CLOCK, RESET_N)
@@ -180,21 +195,25 @@ begin
     end process;
     
     -- Next state logic
-    next_state_logic: process(current_state, IBUS, instruction_opcode)
+    next_state_logic: process(current_state, IBUS, opcode_i, INTERRUPT)
     begin
         case current_state is
             when RESET_STATE =>
                 next_state <= IFETCH2;
                 
             when IFETCH1 =>
-                next_state <= IFETCH2;
+                if INTERRUPT = '1' then
+                    next_state <= INTERRUPT1;
+                else
+                    next_state <= IFETCH2;
+                end if;
                 
             when IFETCH2 =>
                 next_state <= IFETCH3;
                 
             when IFETCH3 =>
                 -- Complete instruction decode based on opcode
-                case instruction_opcode is
+                case opcode_i is
                     when OPCODE_MOVE =>
                         next_state <= MOVE1;
                     when OPCODE_LOAD =>
@@ -381,6 +400,11 @@ begin
             when SUPERSWAP3 =>
                 next_state <= IFETCH1;
 
+            when INTERRUPT1 =>
+                next_state <= INTERRUPT2;
+            when INTERRUPT2 =>
+                next_state <= IFETCH1;
+
             when others =>
                 next_state <= RESET_STATE;
         end case;
@@ -450,12 +474,14 @@ begin
             when SUPERSWAP1  => CURRENT_STATE_OUT <= x"C2";
             when SUPERSWAP2  => CURRENT_STATE_OUT <= x"C3";
             when SUPERSWAP3  => CURRENT_STATE_OUT <= x"C4";
+            when INTERRUPT1  => CURRENT_STATE_OUT <= x"D0";
+            when INTERRUPT2  => CURRENT_STATE_OUT <= x"D1";
             when others      => CURRENT_STATE_OUT <= x"FF";
         end case;
     end process;
 
     -- Output logic - combinatorial outputs based on current state
-    output_logic: process(current_state)
+    output_logic: process(current_state, opcode_i, FLAG_CARRY, FLAG_ZERO, FLAG_OVERFLOW)
     begin
         -- Default all outputs to '0' or appropriate inactive state
         ALU_ADD                         <= '0';
@@ -517,7 +543,11 @@ begin
         WRITE_ENABLE_REGISTERS          <= '0';
         WRITE_MMU                       <= '0';
         WRITE_TO_REGISTERS              <= '0';
-        
+        ENABLE_UP_REGADDR_TO_REG        <= '0';
+        ENABLE_TEMP_TO_ALU              <= '0';
+        INCREMENT_PC                    <= '0';
+        UPDATE_FLAGS                    <= '0';
+
         -- State-specific outputs
         case current_state is
             when RESET_STATE =>
@@ -538,7 +568,20 @@ begin
                 MEMREQ                      <= '1';
                 
             when IFETCH3 =>
-                CLOCK_INSTRUCTION_LATCH     <= '0';
+                CLOCK_INSTRUCTION_LATCH     <= '1';
+                case opcode_i is
+                    when OPCODE_MOVE | OPCODE_LOAD | OPCODE_STORE |
+                         OPCODE_LOADIMM | OPCODE_ADD | OPCODE_SUB |
+                         OPCODE_AND | OPCODE_OR | OPCODE_NOT |
+                         OPCODE_SHIFTL | OPCODE_SHIFTR | OPCODE_JUMPABS |
+                         OPCODE_JUMPREL | OPCODE_JUMPRIMM |
+                         OPCODE_JUMPRIMMC | OPCODE_JUMPRIMMZ |
+                         OPCODE_JUMPRIMMO | OPCODE_SYSCALL |
+                         OPCODE_SUPERSWAP =>
+                        UC_LOAD_ILLEGAL <= '0';
+                    when others =>
+                        UC_LOAD_ILLEGAL <= '1';
+                end case;
                 
             when MOVE1 =>
                 ENABLE_DOWN_REGADDR_TO_REG  <= '0';
@@ -763,10 +806,9 @@ begin
                 -- Check carry flag condition here (implementation dependent)
 
             when JUMPRIMMC3 =>
-                -- Conditional jump based on carry flag
                 ENABLE_ADDER_TO_RESULT      <= '1';
                 ALU_ADD                     <= '1';
-                LOAD_PC                     <= '1';  -- Only if carry set
+                LOAD_PC                     <= FLAG_CARRY;
 
             -- JUMPRIMMZ instruction states (jump if zero)
             when JUMPRIMMZ1 =>
@@ -779,10 +821,9 @@ begin
                 -- Check zero flag condition here (implementation dependent)
 
             when JUMPRIMMZ3 =>
-                -- Conditional jump based on zero flag
                 ENABLE_ADDER_TO_RESULT      <= '1';
                 ALU_ADD                     <= '1';
-                LOAD_PC                     <= '1';  -- Only if zero set
+                LOAD_PC                     <= FLAG_ZERO;
 
             -- SYSCALL instruction states
             when SYSCALL1 =>
@@ -797,13 +838,41 @@ begin
                 ENABLE_SUPERREG_READ        <= '1';
                 LOAD_PC                     <= '1';
 
-            when others =>
-                -- Default state - same as RESET_STATE
-                ENABLE_CODEBUS_TO_LOGICAL   <= '1';
+            when JUMPRIMMO1 =>
+                INCREMENT_PC                <= '1';
+                MEMREQ                      <= '1';
                 MEM_READ_NOT_WRITE          <= '1';
-                UC_LOAD_SUPERBIT           <= '0';
-                SUPERSET_NOT_BUS            <= '1';
-                SUPERSET                    <= "00001";
+            when JUMPRIMMO2 =>
+                ENABLE_EXTERNAL_TO_INTERNAL <= '1';
+            when JUMPRIMMO3 =>
+                ENABLE_ADDER_TO_RESULT      <= '1';
+                ALU_ADD                     <= '1';
+                LOAD_PC                     <= FLAG_OVERFLOW;
+
+            -- SUPERSWAP SRn,Rb: read superreg to bus, swap via temp, write back
+            when SUPERSWAP1 =>
+                ENABLE_SUPERREG_READ        <= '1';
+                SREGADDR_FROM_IWORD_NOT_UCODE <= '1';
+            when SUPERSWAP2 =>
+                ENABLE_DOWN_REGADDR_TO_REG  <= '1';
+                ENABLE_REGISTERS_TO_BUS     <= '1';
+                LOAD_DATA_ADDRESS_LATCH     <= '1';
+            when SUPERSWAP3 =>
+                ENABLE_SUPERREG_WRITE       <= '1';
+                SREGADDR_FROM_IWORD_NOT_UCODE <= '1';
+                WRITE_TO_REGISTERS          <= '1';
+
+            -- Hardware interrupt entry: like SYSCALL, vector via SR2
+            when INTERRUPT1 =>
+                UC_LOAD_SUPERBIT            <= '1';
+                ENABLE_SUPERREG_WRITE       <= '1';
+            when INTERRUPT2 =>
+                SUPERREG_ADDR_FROM_UCODE    <= "010";
+                ENABLE_SUPERREG_READ        <= '1';
+                LOAD_PC                     <= '1';
+
+            when others =>
+                null;  -- neutral defaults; no RESET-like outputs
         end case;
     end process;
     

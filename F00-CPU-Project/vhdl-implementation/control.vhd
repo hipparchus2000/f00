@@ -57,7 +57,10 @@ architecture control_arch of control is
         port (
             CLOCK                           : in  std_logic;
             RESET_N                         : in  std_logic;
-            IBUS                            : in  std_logic_vector(15 downto 10);
+            IBUS                            : in  std_logic_vector(15 downto 0);
+            FLAG_CARRY                      : in  std_logic;
+            FLAG_ZERO                       : in  std_logic;
+            FLAG_OVERFLOW                   : in  std_logic;
             INTERRUPT                       : in  std_logic;
             ALU_ADD                         : out std_logic;
             ALU_CARRY_IN                    : out std_logic;
@@ -117,7 +120,15 @@ architecture control_arch of control is
             UC_LOAD_SUPERBIT               : out std_logic;
             WRITE_ENABLE_REGISTERS          : out std_logic;
             WRITE_MMU                       : out std_logic;
-            WRITE_TO_REGISTERS              : out std_logic
+            WRITE_TO_REGISTERS              : out std_logic;
+            ENABLE_UP_REGADDR_TO_REG        : out std_logic;
+            ENABLE_TEMP_TO_ALU              : out std_logic;
+            INCREMENT_PC                    : out std_logic;
+            UPDATE_FLAGS                    : out std_logic;
+            CURRENT_STATE_OUT               : out std_logic_vector(7 downto 0);
+            INSTRUCTION_OPCODE              : out std_logic_vector(5 downto 0);
+            OPERAND1                        : out std_logic_vector(4 downto 0);
+            OPERAND2                        : out std_logic_vector(4 downto 0)
         );
     end component;
     
@@ -196,7 +207,10 @@ begin
         port map (
             CLOCK                           => CLOCK,
             RESET_N                         => RESET_N,
-            IBUS                            => instruction_register(15 downto 10),
+            IBUS                            => instruction_register,
+            FLAG_CARRY                      => carry_flag,
+            FLAG_ZERO                       => zero_flag,
+            FLAG_OVERFLOW                   => overflow_flag,
             INTERRUPT                       => interrupt_request,
             ALU_ADD                         => ism_alu_add,
             ALU_CARRY_IN                    => ism_alu_carry_in,
@@ -256,7 +270,15 @@ begin
             UC_LOAD_SUPERBIT               => ism_uc_load_superbit,
             WRITE_ENABLE_REGISTERS          => ism_write_enable_registers,
             WRITE_MMU                       => ism_write_mmu,
-            WRITE_TO_REGISTERS              => ism_write_to_registers
+            WRITE_TO_REGISTERS              => ism_write_to_registers,
+            ENABLE_UP_REGADDR_TO_REG        => open,
+            ENABLE_TEMP_TO_ALU              => open,
+            INCREMENT_PC                    => open,
+            UPDATE_FLAGS                    => open,
+            CURRENT_STATE_OUT               => open,
+            INSTRUCTION_OPCODE              => open,
+            OPERAND1                        => reg_address_a,
+            OPERAND2                        => reg_address_b
         );
     
     -- Program Counter Logic
@@ -312,7 +334,7 @@ begin
         end if;
     end process;
     
-    -- TODO: Add more complete datapath control logic
-    -- This is a basic framework that needs expansion for full CPU functionality
+    -- NOTE: control wrapper only. Datapath/ALU/register file/MMU do not
+    -- exist in this tree yet; see DESIGN-DECISIONS.md (18 Dec 2026).
     
 end control_arch;

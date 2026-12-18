@@ -1,6 +1,9 @@
--- F00 CPU Top Level - Using Xilinx IP Cores
--- Integrates ISM with Xilinx IP for complete CPU implementation
--- Uses Block RAM, ALU IP, and other LogiCORE components
+-- F00 CPU Top Level - INCOMPLETE, DOES NOT ELABORATE (18 Dec 2026)
+-- Sketch integrating ISM with Xilinx IP cores that are not in this tree
+-- (register_file_bram / pc_counter / alu_addsub have no entities here).
+-- Kept as a design sketch only; do not claim a complete CPU from this
+-- file. Verified scope is ism.vhd + control.vhd + ism_directed_tb.vhd.
+-- See DESIGN-DECISIONS.md.
 
 library IEEE;
 use IEEE.std_logic_1164.all;

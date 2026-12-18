@@ -8,14 +8,14 @@ A complete development environment and implementation for the F00 16-bit embedde
 ## 🚀 Quick Start
 
 ### Web IDE (Recommended)
-1. **Open** `web-ide/f00-web-ide.html` in any modern web browser
+1. **Open** `F00-CPU-Project/web-ide/f00-web-ide.html` in any modern web browser
 2. **Load an example** by clicking the "Example" button
 3. **Assemble** the code with Ctrl+B or the "Assemble" button
 4. **Run** the program with Ctrl+R or the "Run" button
 5. **Watch output** in the UART terminal window
 
 ### Example Programs
-Try these sample programs in the `examples/` folder:
+Try these sample programs in the `F00-CPU-Project/examples/` folder:
 - `hello-world.f00` - Basic UART output
 - `arithmetic-test.f00` - Tests all arithmetic operations
 - `memory-test.f00` - Memory read/write verification
@@ -26,7 +26,7 @@ Try these sample programs in the `examples/` folder:
 ```
 F00-CPU-Project/
 ├── README.md                  # This file
-├── licence.htm               # Original GPL license
+├── licence.htm               # Original OpenIP hardware licence (see root LICENSE)
 ├── web-ide/                  # Complete web-based development environment
 │   ├── f00-web-ide.html     # Single-file IDE (assembler + simulator)
 │   └── README.md            # Web IDE documentation
@@ -96,7 +96,7 @@ START:  LOADIMM R0,32767    ; UART address
 - **[Web IDE User Guide](F00-CPU-Project/web-ide/README.md)** - How to use the development environment
 
 ### For Hardware Engineers  
-- **[VHDL Implementation](F00-CPU-Project/archive/vhdl-translation/)** - Synthesizable VHDL translation
+- **[VHDL Implementation](F00-CPU-Project/vhdl-implementation/)** - Instruction state machine (control unit), GHDL-verified; see DESIGN-DECISIONS.md there for honest scope
 
 ## 🎮 Instruction Set Highlights
 
@@ -157,7 +157,7 @@ This is an educational and historical preservation project. Contributions welcom
 
 The F00 CPU represents an important milestone in open-source processor design, predating many modern RISC-V and open hardware initiatives. This project preserves Jeff Davies' pioneering work while making it accessible to modern developers and students.
 
-**Ready to start programming?** Open `web-ide/f00-web-ide.html` and begin your F00 CPU journey!
+**Ready to start programming?** Open `F00-CPU-Project/web-ide/f00-web-ide.html` and begin your F00 CPU journey!
 
 ---
 

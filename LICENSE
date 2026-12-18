@@ -1,0 +1,13 @@
+F00 CPU Project — licence
+
+The original F00 design (Jeff Davies, 1999) was released under the
+OpenIP General Hardware Public License (draft 0.15, October 1999),
+a GPL-style licence for hardware designs. The full original text is
+preserved in F00-CPU-Project/licence.htm and governs the hardware
+design files in this repository.
+
+This LICENSE file is a pointer to that text, added 18 Dec 2026 so
+the licence is discoverable at the repository root. It does not
+replace or relicense anything. If a modern licence (e.g. GPL or MIT)
+is ever adopted for parts of this project, that decision is Jeff
+Davies' and will be recorded here.

@@ -286,16 +286,19 @@ HANDLER:
 
   sim.typeText('DIR\n');
   check(runUntil(atPrompt, 'DIR', 200, 1), 'DIR returns to prompt');
-  check(sim.screenText().includes('HANGMAN') &&
-        sim.screenText().includes('DOS'),
-        'DIR lists HANGMAN (and DOS.SYS)');
+  // DIR now lists 26 files and scrolls: the top entries
+  // (DOS.SYS, HANGMAN) have scrolled off, which is itself the
+  // scroll regression check; later entries must be visible.
+  check(sim.screenText().includes('EDIT') &&
+        sim.screenText().includes('WORDPRO') &&
+        sim.screenText().includes('README'),
+        'DIR scrolls and lists EDIT/WORDPRO/README');
   // DIR size regression (Jeff, 18 Dec 2026): ceil(bytes/1024)K
   // like DOS; size>>10 showed programs under 1 KB as 0K.
-  check(/HANGMAN\s+F00\s+1K/.test(sim.screenText()) &&
-        /MONITOR\s+F00\s+2K/.test(sim.screenText()) &&
-        /DOS\s+SYS\s+16K/.test(sim.screenText()) &&
+  check(/EDIT\s+F00\s+9K/.test(sim.screenText()) &&
+        /README\s+TXT\s+1K/.test(sim.screenText()) &&
         !/\s0K/.test(sim.screenText()),
-        'DIR sizes ceil to K (682->1K, 1056->2K, 16384->16K)');
+        'DIR sizes ceil to K (EDIT 8802->9K, README->1K)');
 
   sim.typeText('RUN HANGMAN\n');
   check(runUntil((t) => t.includes('GUESS:'), 'hangman start'),

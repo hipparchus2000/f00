@@ -56,8 +56,14 @@ class DosEndToEnd(unittest.TestCase):
         self.assertIn('F00 DOS 1.0', self.screen())
 
         self.cmd('DIR\n')
-        for name in ('HANGMAN', 'GUESS', 'WUMPUS', 'QUIZ', 'BANNER',
-                     'MONITOR', 'README', 'DOS'):
+        # The full library listing is longer than the 25-row
+        # screen, so the earliest entries scroll off; assert the
+        # visible tail, including the new application library.
+        for name in ('QUIZ', 'BANNER', 'MONITOR', 'EDIT', 'VI',
+                     'CALC', 'WORDPRO', 'BASIC', 'FORTH', 'ADVENT',
+                     'TREK', 'ROBOTS', 'SNAKE', 'BLOCKS', 'HEX',
+                     'GREP', 'SORT', 'WC', 'TERM', 'CAL', 'RPN',
+                     'DISASM', 'README', 'DOS'):
             self.assertIn(name, self.screen())
 
         self.cmd('TYPE README.TXT\n')
@@ -78,7 +84,7 @@ class DosEndToEnd(unittest.TestCase):
         self.cmd('DIR\n')
         listing = self.screen().rsplit('A> DIR', 1)[-1]
         self.assertNotIn('QUIZ', listing)
-        self.assertIn('HANGMAN', listing)
+        self.assertIn('DISASM', listing)
 
         self.sys.type_text('QUIT\n')
         result = self.run_to_prompt()

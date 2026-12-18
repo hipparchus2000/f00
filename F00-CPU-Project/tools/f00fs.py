@@ -60,7 +60,8 @@ FAT16_MAX_CLUSTERS = 65524
 ENTRY_ADDR = 0x2000
 DATA_ADDR = 0x3000
 PROGRAMS = ('hangman', 'guess', 'wumpus', 'quiz', 'banner', 'monitor',
-            'edit', 'vi', 'calc', 'wordpro', 'basic', 'forth', 'advent', 'trek', 'robots', 'snake', 'blocks')
+            'edit', 'vi', 'calc', 'wordpro', 'basic', 'forth', 'advent', 'trek', 'robots', 'snake', 'blocks', 'hex', 'grep', 'sort', 'wc', 'term',
+            'cal', 'rpn', 'disasm')
 
 _NAME_RE = re.compile(r"^[A-Z0-9$%'\-_@~`!(){}^#&]{1,8}"
                       r"(\.[A-Z0-9$%'\-_@~`!(){}^#&]{1,3})?$")
@@ -480,12 +481,15 @@ def parse_program(data):
 README_TXT = (
     'F00 DOS DISK\r\n'
     '============\r\n'
-    'Programs: HANGMAN GUESS WUMPUS QUIZ BANNER MONITOR (.F00 files)\r\n'
-    'Run one by typing its name at the DOS prompt, e.g. HANGMAN\r\n'
-    '.F00 format: 16-byte F00P header (entry, code words, data\r\n'
-    'address, data words), then code and data words little-endian.\r\n'
-    'Programs load at 2000 hex, data at 3000 hex, R0 = CONSOLE\r\n'
-    '(7FF9 hex), and exit to DOS with SYSCALL.\r\n'
+    'Run a program by typing its name, e.g. EDIT NOTE.TXT\r\n'
+    'Editors: EDIT (nano-like) VI WORDPRO CALC (spreadsheet)\r\n'
+    'Languages: BASIC FORTH\r\n'
+    'Games: HANGMAN GUESS WUMPUS QUIZ ADVENT TREK ROBOTS\r\n'
+    '       SNAKE BLOCKS BANNER\r\n'
+    'Utilities: HEX GREP SORT WC TERM CAL RPN DISASM MONITOR\r\n'
+    'Files on A: (SD) or R: (RAM disk), 8.3 names.\r\n'
+    '.F00 format: 16-byte F00P header, code at 2000 hex,\r\n'
+    'data at 3000 hex, R0 = CONSOLE (7FF9 hex).\r\n'
 )
 
 

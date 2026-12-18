@@ -1,6 +1,6 @@
 # FORTH - small Forth system for f00 DOS.
 # Stack words, arithmetic, IF/ELSE/THEN, BEGIN/UNTIL,
-# DO/LOOP, : definitions ;, VARIABLE, CONSTANT, ." text",
+# DO/LOOP, : definitions ;, VARIABLE, ." text",
 # @ ! C@ C!, KEY EMIT PAGE WORDS BYE.
 
 dictbuf = bytearray(1536)

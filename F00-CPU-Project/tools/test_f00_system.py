@@ -175,6 +175,14 @@ class Fat16Test(unittest.TestCase):
         self.assertEqual(names, ['HANGMAN.F00', 'GUESS.F00',
                                  'WUMPUS.F00', 'QUIZ.F00',
                                  'BANNER.F00', 'MONITOR.F00',
+                                 'EDIT.F00', 'VI.F00', 'CALC.F00',
+                                 'WORDPRO.F00', 'BASIC.F00',
+                                 'FORTH.F00', 'ADVENT.F00',
+                                 'TREK.F00', 'ROBOTS.F00',
+                                 'SNAKE.F00', 'BLOCKS.F00',
+                                 'HEX.F00', 'GREP.F00', 'SORT.F00',
+                                 'WC.F00', 'TERM.F00', 'CAL.F00',
+                                 'RPN.F00', 'DISASM.F00',
                                  'README.TXT'])
         listed = [e['name'] for e in f00fs.list_files(self.img)]
         self.assertEqual(sorted(listed), sorted(names))

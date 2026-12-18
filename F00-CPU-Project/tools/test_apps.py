@@ -299,5 +299,50 @@ class TestGames(AppTest):
         self.run_to_prompt()
 
 
+
+class TestUtils(AppTest):
+    def test_grep_sort_wc(self):
+        self.add_file('WORDS.TXT', b'banana\napple\nbanana split\n')
+        self.cmd('GREP banana WORDS.TXT\n')
+        self.assertIn('1: banana', self.screen())
+        self.assertIn('3: banana split', self.screen())
+        self.cmd('SORT WORDS.TXT SORTED.TXT\n')
+        self.assertEqual(self.extract('SORTED.TXT'),
+                         b'apple\nbanana\nbanana split\n')
+        self.cmd('WC WORDS.TXT\n')
+        self.assertIn('3 lines', self.screen())
+        self.assertIn('4 words', self.screen())
+
+    def test_cal_rpn_disasm(self):
+        self.cmd('CAL 2026 12\n')
+        self.assertIn('December 2026', self.screen())
+        self.type('RPN\n')
+        self.run_until('RPN calculator')
+        self.type('3 4 + .\n')
+        self.run_until('7')
+        self.type('q\n')
+        self.run_to_prompt()
+        self.type('DISASM GUESS.F00\n')
+        self.run_until('entry')
+        self.type('q')
+        self.run_to_prompt()
+
+    def test_hex_edit(self):
+        self.add_file('DATA.BIN', b'ABCD')
+        self.type('HEX DATA.BIN\n')
+        self.run_until('HEX')
+        self.type('5a')
+        self.ctrl('s')
+        self.type('q')
+        self.run_to_prompt()
+        self.assertEqual(self.extract('DATA.BIN'), b'ZBCD')
+
+    def test_term_exit(self):
+        self.type('TERM\n')
+        self.run_until('UART terminal')
+        self.sys.inject_scancodes([0x14, 0x5B, 0xF0, 0x5B, 0xF0, 0x14])
+        self.run_to_prompt()
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

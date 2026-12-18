@@ -26,6 +26,37 @@ input fails rather than passing on a matching prefix.
 | `banner.f00` | Prints a big F00 banner and halts. The simplest smoke test. | none |
 | `monitor.f00` | Monitor/DOS, see below. | command lines, see below |
 
+## DOS applications (generated)
+
+The DOS application library is written in a Python subset in
+`programs/src/*.py` and compiled by `programs/gen_apps.py` to
+stack bytecode plus a shared native VM runtime, emitted as the
+checked-in `programs/<name>.f00` assembly sources.  Regenerate
+with `python3 programs/gen_apps.py`.  They run under DOS (file
+and keyboard services via the DOS SYSCALL API, see
+`dos/README.md`) and are tested end-to-end in
+`tools/test_apps.py`.
+
+| program | what it does |
+|---|---|
+| `edit.f00` | Nano-like editor: Ctrl-O save, Ctrl-X exit, Ctrl-W search, Ctrl-K cut line, 4K text |
+| `vi.f00` | Vi-like modal editor: hjkl, i/a/A/I/o/O, x, dd, yy, p/P, /search, :w :q :wq |
+| `calc.f00` | SuperCalc-style spreadsheet: 6x16, formulas, SUM/AVG/MIN/MAX, save/load |
+| `wordpro.f00` | WordPro-lite: word wrap, margins, bold/underline, print to file |
+| `basic.f00` | BASIC interpreter: line numbers, FOR/NEXT, GOSUB, LOAD/SAVE |
+| `forth.f00` | Forth: stack words, definitions, DO/LOOP, VARIABLE |
+| `advent.f00` | Colossal Cave style adventure: lamp, key, gold, dragon |
+| `trek.f00` | Star Trek: Klingons, phasers, torpedoes, starbases |
+| `robots.f00` | bsdgames robots: scrap heaps, teleport, levels |
+| `snake.f00` | Snake, arrows/WASD |
+| `blocks.f00` | Falling blocks, line clears |
+| `hex.f00` | Hex editor/dump |
+| `grep.f00` / `sort.f00` / `wc.f00` | Text utilities |
+| `term.f00` | UART terminal with XMODEM send/receive |
+| `cal.f00` | Calendar for a given year/month (no RTC) |
+| `rpn.f00` | RPN calculator |
+| `disasm.f00` | .F00 disassembler |
+
 Primary test transcripts (exact expected outputs for all tests,
 including hangman-lose and wumpus-eaten, are in `manifest.json`):
 

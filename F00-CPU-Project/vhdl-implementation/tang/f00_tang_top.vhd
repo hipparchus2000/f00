@@ -12,6 +12,9 @@
 --   0x7FFD KB_STATUS  R bit0 ready, bit1 overflow, [15:8] count
 --   0x7FFE SCR_ATTR   R/W attribute, default 0x07
 --   0x7FFF UART       as before (decoded in f00_cpu_top)
+--   0x7FE0..0x7FEF AY-3-8910-style sound registers R0..R15
+--                  (f00_ay8910; 48 kHz stereo into the HDMI
+--                  data islands, see f00_hdmi_audio)
 --   0x8000..0xBFFF    PSRAM window, 16K words/bank (f00_psram)
 -- RAM wraps modulo RAM_WORDS outside those ranges, as in f00_soc.
 -- Trap/interrupt return-PC pushes use physical SR1 directly --
@@ -262,6 +265,13 @@ architecture rtl of f00_tang_soc is
         std_logic;
     signal kb_raw_pop, kb_ascii_pop, kb_clear : std_logic;
 
+    -- AY sound
+    signal ay_sel, ay_we : std_logic;
+    signal ay_rdata : std_logic_vector(7 downto 0);
+    signal ay_sample_l, ay_sample_r :
+        std_logic_vector(15 downto 0);
+    signal ay_sample_valid, ay_overflow : std_logic;
+
     -- PSRAM window + CPU stall
     signal psram_req, psram_busy, psram_done : std_logic;
     signal psram_rdata : std_logic_vector(15 downto 0);
@@ -342,14 +352,19 @@ begin
     window_sel <= '1' when dmem_addr(15 downto 14) = "10" else '0';
     mmio_reg <= dmem_addr(3 downto 0);
     mmio_we  <= dmem_we and mmio_sel;
+    ay_sel <= '1' when dmem_addr(15 downto 4) = x"7FE" else '0';
+    ay_we  <= dmem_we and ay_sel;
     load_done <= dmem_en and not dmem_we;
 
     ram_b_addr  <= LOAD_ADDR when LOAD_WE = '1' else dmem_addr;
     ram_b_wdata <= LOAD_DATA when LOAD_WE = '1' else dmem_wdata;
     ram_b_we    <= LOAD_WE or
-                   (dmem_we and not mmio_sel and not window_sel);
+                   (dmem_we and not mmio_sel and not window_sel
+                    and not ay_sel);
     dmem_rdata  <= psram_rdata when window_sel = '1' else
-                   mmio_rdata when mmio_sel = '1' else ram_b_rdata;
+                   mmio_rdata when mmio_sel = '1' else
+                   x"00" & ay_rdata when ay_sel = '1' else
+                   ram_b_rdata;
 
     ----------------------------------------------------------------
     sd : entity work.f00_sd_card
@@ -408,7 +423,22 @@ begin
             DBG_DATA => DBG_CELL_DATA,
             TMDS_R => TMDS_R, TMDS_G => TMDS_G, TMDS_B => TMDS_B,
             HSYNC => VIDEO_HSYNC, VSYNC => VIDEO_VSYNC,
-            DE => VIDEO_DE, FRAME => open);
+            DE => VIDEO_DE, FRAME => open,
+            AUDIO_L => ay_sample_l, AUDIO_R => ay_sample_r,
+            AUDIO_VALID => ay_sample_valid,
+            AUDIO_OVERFLOW => ay_overflow);
+
+    ay : entity work.f00_ay8910
+        port map (
+            CLK => CLK, RESET_N => RESET_N,
+            REG_ADDR => dmem_addr(3 downto 0),
+            REG_WDATA => dmem_wdata(7 downto 0),
+            REG_WE => ay_we, REG_RDATA => ay_rdata,
+            SAMPLE_L => ay_sample_l, SAMPLE_R => ay_sample_r,
+            SAMPLE_VALID => ay_sample_valid,
+            PWM_OUT => open,
+            DBG_TONE => open, DBG_NOISE => open,
+            DBG_ENV => open);
 
     kbd : entity work.f00_ps2_kbd
         port map (

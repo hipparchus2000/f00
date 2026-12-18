@@ -490,5 +490,62 @@ class GoldenRegressionTest(unittest.TestCase):
         self.assertEqual(cpu.imem[0x100], 0x5678)
 
 
+class AySoundTest(unittest.TestCase):
+    def test_register_masking_and_log(self):
+        with F00System() as s:
+            self.assertEqual(s.read(0x7FE7), 0x3F)   # reset: off
+            s.write(0x7FE1, 0xFF)
+            self.assertEqual(s.read(0x7FE1), 0x0F)
+            s.write(0x7FE6, 0xFF)
+            self.assertEqual(s.read(0x7FE6), 0x1F)
+            s.write(0x7FE8, 0xFF)
+            self.assertEqual(s.read(0x7FE8), 0x1F)
+            self.assertEqual(len(s.ay_log), 3)
+            # AY writes do not land in RAM
+            self.assertEqual(s.ram[0x7FE1], 0)
+
+    def test_tone_frequency(self):
+        with F00System() as s:
+            s.write(0x7FE0, 240)                     # period 240
+            self.assertAlmostEqual(s.ay_tone_hz(0), 439.45, places=2)
+
+    def test_render_tone_and_silence(self):
+        with F00System() as s:
+            s.write(0x7FE0, 240)
+            s.write(0x7FE7, 0x3E)                    # tone A on
+            s.write(0x7FE8, 15)
+            samples = s.ay_render(4800)
+            left = [a for a, _b in samples]
+            self.assertGreater(max(left), 1000)
+            self.assertLess(min(left), -1000)
+            s.write(0x7FE7, 0x3F)
+            s.write(0x7FE8, 0)
+            tail = s.ay_render(48000)[-1]
+            self.assertEqual(tail, (0, 0))           # DC settled
+
+    def test_envelope_decay(self):
+        with F00System() as s:
+            s.write(0x7FE0, 240)
+            s.write(0x7FE7, 0x3E)
+            s.write(0x7FEB, 50)                      # EP = 50
+            s.write(0x7FEC, 0)
+            s.write(0x7FE8, 0x10)                    # envelope amp
+            s.write(0x7FED, 0)                       # shape 0 decay
+            early = max(abs(a) for a, _b in s.ay_render(2400))
+            s.ay_render(48000)
+            late = max(abs(a) for a, _b in s.ay_render(2400))
+            self.assertGreater(early, 1000)
+            self.assertLess(late, early // 4)
+
+    def test_noise_render(self):
+        with F00System() as s:
+            s.write(0x7FE6, 4)                       # noise period
+            s.write(0x7FE7, 0x37)                    # noise A on
+            s.write(0x7FE8, 15)
+            samples = s.ay_render(4800)
+            left = [a for a, _b in samples]
+            self.assertGreater(max(left) - min(left), 2000)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

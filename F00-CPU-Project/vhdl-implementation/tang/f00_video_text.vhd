@@ -53,6 +53,14 @@
 -- differential buffers are vendor primitives (Gowin OSER10 +
 -- ELVDS_OBUF) and live in f00_tang_top.vhd behind a generic; this
 -- file outputs parallel 10-bit symbols per channel.
+--
+-- HDMI audio (18 Dec 2026): f00_hdmi_audio inserts data islands
+-- (audio sample packets, ACR, AVI/Audio InfoFrames) into
+-- horizontal blanking and video preamble/guard bands before
+-- active video, so the stream is true HDMI, not DVI. Feed
+-- 48 kHz stereo samples on AUDIO_L/R with AUDIO_VALID pulses
+-- (from f00_ay8910); with no samples the islands carry null
+-- packets and the ACR/infoframes still go out once per frame.
 library IEEE;
 use IEEE.std_logic_1164.all;
 use IEEE.numeric_std.all;
@@ -191,7 +199,14 @@ entity f00_video_text is
         HSYNC     : out std_logic;
         VSYNC     : out std_logic;
         DE        : out std_logic;
-        FRAME     : out std_logic  -- pulse at start of active video
+        FRAME     : out std_logic; -- pulse at start of active video
+        -- HDMI audio sample input (48 kHz stereo)
+        AUDIO_L   : in  std_logic_vector(15 downto 0) :=
+            (others => '0');
+        AUDIO_R   : in  std_logic_vector(15 downto 0) :=
+            (others => '0');
+        AUDIO_VALID : in std_logic := '0';
+        AUDIO_OVERFLOW : out std_logic
     );
 end entity f00_video_text;
 
@@ -516,6 +531,24 @@ architecture rtl of f00_video_text is
 
     signal rgb : std_logic_vector(23 downto 0) := (others => '0');
     signal de_r, hsync_r, vsync_r : std_logic := '0';
+
+    -- pixel position pipeline (for the HDMI audio scheduler)
+    signal p1_h : natural range 0 to H_TOTAL - 1 := 0;
+    signal p1_v : natural range 0 to V_TOTAL - 1 := 0;
+    signal p2_h : natural range 0 to H_TOTAL - 1 := 0;
+    signal p2_v : natural range 0 to V_TOTAL - 1 := 0;
+    signal sched_mode : std_logic_vector(2 downto 0);
+    signal sched_r, sched_g, sched_b :
+        std_logic_vector(9 downto 0);
+    signal island_mode_r : std_logic_vector(2 downto 0) := "000";
+    signal island_mode_d : std_logic_vector(2 downto 0) := "000";
+    signal island_r, island_g, island_b :
+        std_logic_vector(9 downto 0) := (others => '0');
+    signal island_rd, island_gd, island_bd :
+        std_logic_vector(9 downto 0) := (others => '0');
+    signal enc_r_out, enc_g_out, enc_b_out :
+        std_logic_vector(9 downto 0);
+    signal ctrl_r, ctrl_g : std_logic_vector(1 downto 0);
 begin
     CURSOR_RDATA <= std_logic_vector(to_unsigned(cursor_r, 16));
     ATTR_RDATA <= attr_r;
@@ -836,6 +869,8 @@ begin
             else
                 dbg_pending <= '0';
             end if;
+            p1_h <= hcnt;
+            p1_v <= vcnt;
             p1_lane <= cell_idx mod 4;
             if in_text then
                 p1_charx <= (hcnt - X_OFF) mod 8;
@@ -882,6 +917,8 @@ begin
             p2_row <= p1_row;
             p2_in_text <= p1_in_text;
             p2_cursor <= p1_cursor;
+            p2_h <= p1_h;
+            p2_v <= p1_v;
             p2_de <= p1_de;
             p2_hsync <= p1_hsync;
             p2_vsync <= p1_vsync;
@@ -906,20 +943,61 @@ begin
             de_r <= p2_de;
             hsync_r <= p2_hsync;
             vsync_r <= p2_vsync;
+            -- HDMI island symbols for this pixel; delayed one
+            -- more cycle below to align with encoder outputs
+            island_mode_r <= sched_mode;
+            island_r <= sched_r;
+            island_g <= sched_g;
+            island_b <= sched_b;
+            island_mode_d <= island_mode_r;
+            island_rd <= island_r;
+            island_gd <= island_g;
+            island_bd <= island_b;
         end if;
     end process;
 
+    hdmi_audio : entity work.f00_hdmi_audio
+        port map (CLK => CLK, RESET_N => RESET_N,
+                  POS_H => p2_h, POS_V => p2_v,
+                  HSYNC => p2_hsync, VSYNC => p2_vsync,
+                  SAMPLE_L => AUDIO_L, SAMPLE_R => AUDIO_R,
+                  SAMPLE_VALID => AUDIO_VALID,
+                  MODE => sched_mode,
+                  SYM_R => sched_r, SYM_G => sched_g,
+                  SYM_B => sched_b,
+                  FIFO_OVERFLOW => AUDIO_OVERFLOW);
+
+    -- preamble control tokens: data island CTL=0101 (CTL0 and
+    -- CTL2 set), video preamble CTL=0001 (CTL0 only)
+    ctrl_g <= "01" when island_mode_r = "001" or
+                        island_mode_r = "010" else "00";
+    ctrl_r <= "01" when island_mode_r = "001" else "00";
+
+    -- guard band / packet symbols bypass the TMDS encoders
+    TMDS_R <= island_rd when island_mode_d = "011" or
+                             island_mode_d = "100" or
+                             island_mode_d = "101"
+              else enc_r_out;
+    TMDS_G <= island_gd when island_mode_d = "011" or
+                             island_mode_d = "100" or
+                             island_mode_d = "101"
+              else enc_g_out;
+    TMDS_B <= island_bd when island_mode_d = "011" or
+                             island_mode_d = "100" or
+                             island_mode_d = "101"
+              else enc_b_out;
+
     enc_r : entity work.f00_tmds_encoder
         port map (CLK => CLK, RESET_N => RESET_N,
-                  DATA => rgb(23 downto 16), CTRL => "00",
-                  DE => de_r, TMDS => TMDS_R);
+                  DATA => rgb(23 downto 16), CTRL => ctrl_r,
+                  DE => de_r, TMDS => enc_r_out);
     enc_g : entity work.f00_tmds_encoder
         port map (CLK => CLK, RESET_N => RESET_N,
-                  DATA => rgb(15 downto 8), CTRL => "00",
-                  DE => de_r, TMDS => TMDS_G);
+                  DATA => rgb(15 downto 8), CTRL => ctrl_g,
+                  DE => de_r, TMDS => enc_g_out);
     enc_b : entity work.f00_tmds_encoder
         port map (CLK => CLK, RESET_N => RESET_N,
                   DATA => rgb(7 downto 0),
                   CTRL => vsync_r & hsync_r,
-                  DE => de_r, TMDS => TMDS_B);
+                  DE => de_r, TMDS => enc_b_out);
 end architecture rtl;

@@ -30,6 +30,10 @@ Physical MMIO map (supervisor mode, or an MMU mapping of page 0x7F):
     0x7FFD KB_STATUS  R bit0 ready, bit1 overflow, [15:8] count
     0x7FFE SCR_ATTR   R/W, default 0x07
     0x7FFF UART       W transmit byte, R received byte (0 none)
+    0x7FE0-0x7FEF AY-3-8910-style sound registers R0-R15
+                  (tone/noise/mixer/amplitude/envelope; AY
+                  clock 1.6875 MHz, tone Hz = 105468.75/period.
+                  See vhdl-implementation/tang/f00_ay8910.vhd)
     0x8000-0xBFFF     PSRAM bank window: 16384 words/bank,
                       256 banks, 8 MB, word little-endian in a
                       bytearray, bank from 0x7FF8
@@ -58,6 +62,13 @@ LBA_LO, LBA_HI, DATA_PTR, DATA_BYTE = 0x7FF1, 0x7FF2, 0x7FF3, 0x7FF4
 SD_ERROR, UART_STATUS, ID_REG, BANK = 0x7FF5, 0x7FF6, 0x7FF7, 0x7FF8
 CONSOLE, SCR_CURSOR, SCR_CTRL = 0x7FF9, 0x7FFA, 0x7FFB
 KB_DATA, KB_STATUS, SCR_ATTR, UART = 0x7FFC, 0x7FFD, 0x7FFE, 0x7FFF
+AY_BASE, AY_END = 0x7FE0, 0x7FEF
+AY_CLOCK = 1687500                    # 27 MHz / 16
+AY_TONE_HZ = AY_CLOCK / 16            # tone Hz = this / period
+_AY_MASKS = [0xFF, 0x0F, 0xFF, 0x0F, 0xFF, 0x0F, 0x1F, 0xFF,
+             0x1F, 0x1F, 0x1F, 0xFF, 0xFF, 0x0F, 0xFF, 0xFF]
+_AY_VOL = (0, 3, 4, 5, 7, 10, 15, 20, 29, 41, 58, 82, 116,
+           163, 231, 255)
 PSRAM_BASE, PSRAM_END = 0x8000, 0xBFFF
 PSRAM_BANKS, PSRAM_BANK_WORDS = 256, 16384
 PSRAM_BYTES = PSRAM_BANKS * PSRAM_BANK_WORDS * 2      # 8 MB
@@ -236,6 +247,18 @@ class F00System(F00):
         self._shift = set()
         self._caps = False
         self._kb_pending = None                  # 0xE0 / 0xF0 / 'E0F0'
+        # AY sound: registers + write log (step, reg, value)
+        self.ay_regs = [0] * 16
+        self.ay_regs[7] = 0x3F                   # all channels off
+        self.ay_log = []
+        self._ay_phase = [0.0, 0.0, 0.0]
+        self._ay_lfsr = 0x10000
+        self._ay_noise_acc = 0.0
+        self._ay_env_level = 0
+        self._ay_env_up = False
+        self._ay_env_hold = True
+        self._ay_env_acc = 0.0
+        self._ay_dc = [0.0, 0.0]
 
     # -- lifecycle --------------------------------------------------
     def close(self):
@@ -494,6 +517,114 @@ class F00System(F00):
             status |= 64
         return status
 
+    # -- AY sound ---------------------------------------------------
+    def ay_write(self, reg, value):
+        reg &= 0xF
+        value &= 0xFF
+        self.ay_regs[reg] = value
+        self.ay_log.append((self.steps, reg, value))
+        if reg == 13:                            # envelope restart
+            self._ay_env_acc = 0.0
+            self._ay_env_hold = False
+            self._ay_env_up = bool(value & 4)    # ATT
+            self._ay_env_level = 0 if value & 4 else 15
+
+    def ay_read(self, reg):
+        return self.ay_regs[reg & 0xF] & _AY_MASKS[reg & 0xF]
+
+    def ay_tone_period(self, ch):
+        return max(1, self.ay_regs[ch * 2] |
+                   ((self.ay_regs[ch * 2 + 1] & 0xF) << 8))
+
+    def ay_tone_hz(self, ch):
+        return AY_TONE_HZ / self.ay_tone_period(ch)
+
+    def ay_noise_hz(self):
+        return AY_TONE_HZ / max(1, self.ay_regs[6] & 0x1F)
+
+    def ay_envelope_period(self):
+        return max(1, self.ay_regs[11] | (self.ay_regs[12] << 8))
+
+    def _ay_env_step(self):
+        shape = self.ay_regs[13] & 0xF
+        cont, att, alt, hold = (shape & 8, shape & 4,
+                                shape & 2, shape & 1)
+        if self._ay_env_up and self._ay_env_level >= 15:
+            if not cont:
+                self._ay_env_level, self._ay_env_hold = 0, True
+            elif hold:
+                if alt:
+                    self._ay_env_level = 0
+                self._ay_env_hold = True
+            elif alt:
+                self._ay_env_up = False
+            else:
+                self._ay_env_level = 0
+        elif not self._ay_env_up and self._ay_env_level <= 0:
+            if not cont:
+                self._ay_env_hold = True
+            elif hold:
+                if alt:
+                    self._ay_env_level = 15
+                self._ay_env_hold = True
+            elif alt:
+                self._ay_env_up = True
+            else:
+                self._ay_env_level = 15
+        elif self._ay_env_up:
+            self._ay_env_level += 1
+        else:
+            self._ay_env_level -= 1
+
+    def ay_render(self, n_samples, sample_rate=48000):
+        """Render n stereo samples [(L, R), ...] int16 range,
+        advancing synth state. Mirrors f00_ay8910.vhd: ABC
+        stereo (L=A+B/2, R=C+B/2), AY volume curve, DC blocker."""
+        out = []
+        mixer = self.ay_regs[7]
+        for _ in range(n_samples):
+            # envelope steps at AY_CLOCK/(16*EP)
+            if not self._ay_env_hold:
+                self._ay_env_acc += (AY_CLOCK / 16 /
+                                     self.ay_envelope_period() /
+                                     sample_rate)
+                while self._ay_env_acc >= 1.0:
+                    self._ay_env_acc -= 1.0
+                    self._ay_env_step()
+                    if self._ay_env_hold:
+                        break
+            # noise LFSR shifts at AY_TONE_HZ/period
+            self._ay_noise_acc += self.ay_noise_hz() / sample_rate
+            while self._ay_noise_acc >= 1.0:
+                self._ay_noise_acc -= 1.0
+                fb = (self._ay_lfsr & 1) ^ ((self._ay_lfsr >> 3) & 1)
+                self._ay_lfsr = (self._ay_lfsr >> 1) | (fb << 16)
+            noise = self._ay_lfsr & 1
+            amps = []
+            for ch in range(3):
+                self._ay_phase[ch] = (
+                    self._ay_phase[ch] +
+                    self.ay_tone_hz(ch) / sample_rate) % 1.0
+                tone = 1 if self._ay_phase[ch] < 0.5 else 0
+                gate = (tone or (mixer >> ch) & 1) and \
+                    (noise or (mixer >> (ch + 3)) & 1)
+                if not gate:
+                    amps.append(0)
+                elif self.ay_regs[8 + ch] & 0x10:
+                    amps.append(_AY_VOL[self._ay_env_level])
+                else:
+                    amps.append(_AY_VOL[self.ay_regs[8 + ch] & 0xF])
+            mix = [(amps[0] + amps[1] / 2) * 42,
+                   (amps[2] + amps[1] / 2) * 42]
+            frame = []
+            for side in range(2):
+                self._ay_dc[side] += (mix[side] -
+                                      self._ay_dc[side]) / 256
+                frame.append(max(-32768, min(32767, round(
+                    mix[side] - self._ay_dc[side]))))
+            out.append(tuple(frame))
+        return out
+
     # -- bus (golden-model MMIO hook: read/write) -------------------
     def read(self, addr):
         addr &= 0xFFFF
@@ -501,6 +632,8 @@ class F00System(F00):
             off = (self.bank * PSRAM_BANK_WORDS
                    + addr - PSRAM_BASE) * 2
             return self.psram[off] | (self.psram[off + 1] << 8)
+        if AY_BASE <= addr <= AY_END:
+            return self.ay_read(addr - AY_BASE)
         if addr < 0x7FF0 or addr > UART:
             return self.ram[addr]                # expansion RAM
         if addr == SD_STATUS:
@@ -550,6 +683,9 @@ class F00System(F00):
                    + addr - PSRAM_BASE) * 2
             self.psram[off] = value & 0xFF
             self.psram[off + 1] = value >> 8
+            return
+        if AY_BASE <= addr <= AY_END:
+            self.ay_write(addr - AY_BASE, value & 0xFF)
             return
         if addr < 0x7FF0 or addr > UART:
             self.ram[addr] = value

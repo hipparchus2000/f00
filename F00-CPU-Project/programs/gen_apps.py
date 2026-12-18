@@ -1712,6 +1712,11 @@ register('CALC', 'SuperCalc-style spreadsheet')
 register('WORDPRO', 'WordPro-lite word processor')
 register('BASIC', 'BASIC interpreter')
 register('FORTH', 'Forth system')
+register('ADVENT', 'Colossal Cave adventure')
+register('BLOCKS', 'falling blocks game')
+register('SNAKE', 'snake game')
+register('ROBOTS', 'robots game')
+register('TREK', 'Star Trek game')
 
 if __name__ == '__main__':
     main()

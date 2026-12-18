@@ -247,5 +247,57 @@ class TestForth(AppTest):
         self.run_to_prompt()
 
 
+
+class TestAdvent(AppTest):
+    def test_get_lamp_and_key(self):
+        self.type('ADVENT\n')
+        self.run_until('Colossal Cave')
+        self.type('EAST\n')
+        self.run_until('well house')
+        self.type('TAKE LAMP\n')
+        self.run_until('Taken')
+        self.type('LIGHT LAMP\n')
+        self.run_until('lamp is now on')
+        self.type('WEST\n')
+        self.type('WEST\n')
+        self.run_until('open forest')
+        self.type('TAKE KEY\n')
+        self.run_until('Taken')
+        self.type('QUIT\n')
+        self.run_to_prompt()
+
+
+
+class TestGames(AppTest):
+    def test_trek_scan_quit(self):
+        self.type('TREK\n')
+        self.run_until('Stardate')
+        self.type('SCA\n')
+        self.run_until('Klingons')
+        self.type('QUIT\n')
+        self.run_to_prompt()
+
+    def test_robots_move_quit(self):
+        self.type('ROBOTS\n')
+        self.run_until('ROBOTS')
+        self.type('q')
+        self.run_to_prompt()
+
+    def test_snake_quit(self):
+        self.type('SNAKE\n')
+        self.run_until('SNAKE')
+        self.arrow('down')
+        self.type('q')
+        self.run_to_prompt()
+
+    def test_blocks_quit(self):
+        self.type('BLOCKS\n')
+        self.run_until('BLOCKS')
+        self.arrow('left')
+        self.arrow('up')
+        self.type('q')
+        self.run_to_prompt()
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

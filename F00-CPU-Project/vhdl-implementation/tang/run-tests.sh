@@ -1,0 +1,37 @@
+#!/bin/sh
+# f00 Tang Nano 9K package tests (GHDL, --std=08):
+#   f00_video_tb  TMDS encoder, putc/scroll/clear, 720x480 timing
+#   f00_ps2_tb    PS/2 frames, UK translation, overflow/clear
+#   f00_tang_tb   SoC DOS boot ROM (NO DOS, no card), PSRAM
+#                 banks, KB_DATA, CONSOLE getc, board-top smoke
+# plus the existing SoC testbenches and ISM directed test, to
+# prove the Tang package did not break them.
+# Needs ghdl (GHDL=/path/to/ghdl to override).
+set -e
+cd "$(dirname "$0")/.."
+GHDL="${GHDL:-ghdl}"
+BUILD="$(mktemp -d)"
+trap 'rm -rf "$BUILD"' EXIT
+cd "$BUILD"
+V="$OLDPWD"
+"$GHDL" -a --std=08 \
+    "$V/ism.vhd" "$V/f00_alu.vhd" "$V/f00_regfile.vhd" \
+    "$V/f00_mmu.vhd" "$V/f00_bram.vhd" "$V/f00_cpu.vhd" \
+    "$V/f00_cpu_top.vhd" "$V/control.vhd" \
+    "$V/soc/f00_spi_master.vhd" "$V/soc/f00_uart.vhd" \
+    "$V/soc/f00_sd_card.vhd" "$V/soc/f00_soc.vhd" \
+    "$V/tang/f00_video_text.vhd" "$V/tang/f00_ps2_kbd.vhd" \
+    "$V/tang/f00_psram.vhd" "$V/tang/f00_boot_init.vhd" \
+    "$V/tang/f00_tang_top.vhd" \
+    "$V/tang/f00_video_tb.vhd" "$V/tang/f00_ps2_tb.vhd" \
+    "$V/tang/f00_tang_tb.vhd" \
+    "$V/soc/f00_spi_uart_tb.vhd" "$V/soc/f00_sd_card_tb.vhd" \
+    "$V/soc/f00_soc_tb.vhd" "$V/ism_directed_tb.vhd"
+for tb in f00_video_tb f00_ps2_tb f00_tang_tb \
+          f00_spi_uart_tb f00_sd_card_tb f00_soc_tb \
+          ism_directed_tb; do
+    echo "== $tb"
+    "$GHDL" -e --std=08 "$tb"
+    "$GHDL" -r --std=08 "$tb"
+done
+echo "tang/run-tests.sh: ALL TESTBENCHES PASSED"

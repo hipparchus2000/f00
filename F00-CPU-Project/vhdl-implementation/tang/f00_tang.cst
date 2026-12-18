@@ -1,0 +1,92 @@
+// f00 Tang Nano 9K pin constraints (GW1NR-LV9QN88PC6/I5, QN88).
+// Top entity: f00_tang_top. Sources and verification status for
+// every pin are tabulated in tang/README.md ("Pin sources").
+// Summary: clock/UART/LEDs/buttons/HDMI/TF pins cross-checked
+// against the Sipeed schematic (Tang_Nano_9K_3672) net names and
+// Sipeed's TangNano-9K-example constraints; PS/2 pins are a chosen
+// GPIO-header pair (verified as header GPIO, not a board function);
+// PSRAM has no pins (die-stacked in package, via Gowin IP).
+//
+// NOTE dual-purpose pins: BTN_RESET_N is pin 4, which is also
+// JTAG_SEL (button S2). Sipeed's own LED example uses pin 4 as
+// sys_rst_n; holding S2 also enables JTAG, which is the board's
+// intended recovery path if JTAG pins are ever reused as GPIO.
+// If Gowin P&R reports PR2017 (dual-purpose pin), enable the
+// relevant "Use ... as regular IO" options in
+// Project -> Configuration -> Place & Route -> Dual-Purpose Pin.
+
+// 27 MHz board oscillator
+IO_LOC  "CLK27" 52;
+IO_PORT "CLK27" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// Buttons S2 (reset, also JTAG_SEL) and S1 (user -> interrupt).
+// 1.8 V bank per schematic (PIN3/PIN4 ..._1V8), active low.
+IO_LOC  "BTN_RESET_N" 4;
+IO_PORT "BTN_RESET_N" IO_TYPE=LVCMOS18 PULL_MODE=UP;
+IO_LOC  "BTN_USER_N" 3;
+IO_PORT "BTN_USER_N" IO_TYPE=LVCMOS18 PULL_MODE=UP;
+
+// UART to BL702 USB-C bridge: FPGA TX -> pin 17, RX <- pin 18
+IO_LOC  "UART_TXD" 17;
+IO_PORT "UART_TXD" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "UART_RXD" 18;
+IO_PORT "UART_RXD" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// TF card slot in SPI mode: SCLK=CLK, MOSI=CMD, CS_N=DAT3,
+// MISO=DAT0 (schematic PIN36_TF_SCLK, PIN37_TF_MOSI,
+// PIN38_TF_CS, PIN39_TF_MISO). DAT1/DAT2 are not FPGA pins in
+// this design; the slot's pull-ups hold them (verify on board
+// revision, see README bring-up checklist).
+IO_LOC  "SD_SCLK" 36;
+IO_PORT "SD_SCLK" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "SD_MOSI" 37;
+IO_PORT "SD_MOSI" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "SD_CS_N" 38;
+IO_PORT "SD_CS_N" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "SD_MISO" 39;
+IO_PORT "SD_MISO" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// PS/2 keyboard on GPIO header pins 25 (clock) / 26 (data).
+// CHOSEN pins, verified only as 3.3 V header GPIO (shared with
+// the USB D-/D+ header function in some example designs -- do not
+// use those functions simultaneously). PS/2 is 5 V open-collector:
+// level-shift, or pull up to 3.3 V only. Never 5 V into the FPGA.
+IO_LOC  "PS2_CLK" 25;
+IO_PORT "PS2_CLK" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC  "PS2_DATA" 26;
+IO_PORT "PS2_DATA" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+// HDMI TMDS differential pairs. Only the P side is a top-level
+// port; the pair syntax "P,N" tells Gowin the ELVDS_OBUF OB
+// output belongs on the N pin. Clock 69/68, blue 71/70,
+// green 73/72, red 75/74 (Sipeed HDMI example hdmi.cst).
+IO_LOC  "TMDS_CLK_P" 69,68;
+IO_PORT "TMDS_CLK_P" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "TMDS_D_P[0]" 71,70;
+IO_PORT "TMDS_D_P[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "TMDS_D_P[1]" 73,72;
+IO_PORT "TMDS_D_P[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "TMDS_D_P[2]" 75,74;
+IO_PORT "TMDS_D_P[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+
+// Six onboard LEDs, active low, 1.8 V bank. Pin 12 is skipped
+// in the board routing (10, 11, 13, 14, 15, 16).
+IO_LOC  "LED_N[0]" 10;
+IO_PORT "LED_N[0]" IO_TYPE=LVCMOS18 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "LED_N[1]" 11;
+IO_PORT "LED_N[1]" IO_TYPE=LVCMOS18 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "LED_N[2]" 13;
+IO_PORT "LED_N[2]" IO_TYPE=LVCMOS18 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "LED_N[3]" 14;
+IO_PORT "LED_N[3]" IO_TYPE=LVCMOS18 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "LED_N[4]" 15;
+IO_PORT "LED_N[4]" IO_TYPE=LVCMOS18 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "LED_N[5]" 16;
+IO_PORT "LED_N[5]" IO_TYPE=LVCMOS18 PULL_MODE=NONE DRIVE=8;
+
+// PSRAM: intentionally no IO_LOC lines. The 64 Mbit PSRAM is
+// die-stacked inside the GW1NR-9 package; O_psram_*/IO_psram_*
+// connect through the Gowin PSRAM Memory Interface HS IP, not
+// package pins. If those ports ever appear in the pin report as
+// assigned GPIO, the wrong PSRAM architecture was built
+// (behavioural instead of gowin_ip) -- stop and fix the generic.

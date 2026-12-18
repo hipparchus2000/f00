@@ -18,15 +18,21 @@ Try these sample programs in the `examples/` folder:
 - `memory-test.f00` - Memory read/write verification
 - `fibonacci.f00` - Fibonacci sequence generator
 
-### Program library and monitor/DOS
-`programs/` holds hangman, guess, wumpus-lite,
-arithmetic quiz, banner and a monitor/DOS (help/dir/load/run over
-UART, unified memory so loaded programs execute). Sources, assembled
-images, manifest with exact expected outputs:
-`python3 tools/build_programs.py`. Instruction test
-suite (every opcode, flags, branches, traps, MMU, protection) in
-`tests/instruction/`; memory map and Tang Nano 9K
-boot sequence in `documentation/MEMORY-MAP.md`.
+### Program library, DOS and Tang Nano 9K package
+`programs/` holds hangman, guess, wumpus-lite, arithmetic quiz,
+banner and a monitor. On top of that sits a real DOS (`dos/`):
+boot ROM loads `DOS.SYS` from a FAT16 storage image (10 MB default,
+flexible to 32 GB, `tools/f00fs.py bootimage`), programs are .F00
+files in storage, 80x25 screen + PS/2 keyboard (UK layout) +
+4 MB PSRAM RAM disk, commands DIR/RUN/TYPE/DEL/COPY/FORMAT.
+It runs in the system simulator (`tools/f00_system.py`,
+`python3 tools/test_dos.py`) and in the web IDE (Boot DOS button).
+The complete Tang Nano 9K hardware configuration source — CPU,
+unified BSRAM, SD storage, UART, HDMI text video, PS/2 keyboard,
+PSRAM window, pin constraints — is in `vhdl-implementation/tang/`.
+Contract and honest limits: `documentation/DOS.md`. Instruction
+test suite in `tests/instruction/`; memory map in
+`documentation/MEMORY-MAP.md`.
 
 ## 📁 Project Structure
 

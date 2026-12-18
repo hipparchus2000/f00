@@ -125,11 +125,27 @@ def encode(op, args, pc, symbols):
 
 
 class F00:
-    """Architectural model. Harvard 64Kx16 imem + 64Kx16 dmem."""
+    """Architectural model. Harvard 64Kx16 imem + 64Kx16 dmem.
 
-    def __init__(self, imem=None, dmem=None):
-        self.imem = [0] * 65536
-        self.dmem = [0] * 65536
+    Optional system hooks (used by tools/f00_system.py, off by
+    default so existing behaviour is unchanged):
+      unified=True  imem and dmem are one shared list (von Neumann
+                    over the Harvard ports, as in the SoC).
+      self.mmio     object with read(phys)/write(phys, value); when
+                    set, LOAD/STORE to a physical address >= 0x7FF0
+                    go through it instead of dmem/UART.  Instruction
+                    fetch and the trap return-PC push still use the
+                    memory lists directly.
+    """
+
+    def __init__(self, imem=None, dmem=None, unified=False):
+        self.unified = unified
+        self.mmio = None
+        if unified:
+            self.imem = self.dmem = [0] * 65536
+        else:
+            self.imem = [0] * 65536
+            self.dmem = [0] * 65536
         for a, w in (imem or {}).items():
             self.imem[a & 0xFFFF] = w & 0xFFFF
         for a, w in (dmem or {}).items():
@@ -215,6 +231,9 @@ class F00:
             p = self._translate(ra, code=False)
             if p is None:
                 self._trap(pc, illegal=True)
+            elif self.mmio is not None and p >= 0x7FF0:
+                self.regs[b] = self.mmio.read(p) & 0xFFFF
+                self.pc = nxt
             elif p == UART_ADDR:
                 self.regs[b] = self.uart_in.pop(0) if self.uart_in else 0
                 self.pc = nxt
@@ -225,6 +244,9 @@ class F00:
             p = self._translate(rb, code=False, write=True)
             if p is None:
                 self._trap(pc, illegal=True)
+            elif self.mmio is not None and p >= 0x7FF0:
+                self.mmio.write(p, ra & 0xFFFF)
+                self.pc = nxt
             elif p == UART_ADDR:
                 self.uart_out.append(ra & 0xFF)
                 self.pc = nxt

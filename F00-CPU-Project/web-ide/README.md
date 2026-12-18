@@ -145,6 +145,34 @@ START:  LOADIMM R0,1000     ; Test address
 - **Symbol Table**: View all labels and their addresses
 - **Disassembly**: Instructions shown in memory view
 
+## F00 DOS
+
+**Boot DOS** boots the F00 DOS (see `../documentation/DOS.md`) from an
+embedded 10 MB FAT16 disk image (DOS.SYS plus the program library:
+HANGMAN, GUESS, WUMPUS, QUIZ, BANNER, MONITOR) through the boot ROM
+at 0x6000. The 80x25 console panel appears below the editor; click it
+and type — keys are sent as PS/2 set-2 scancodes (UK layout) to the
+simulated keyboard. Try `HELP`, `DIR`, `RUN HANGMAN`, `DIR R:` (the
+PSRAM RAM disk).
+
+The simulator implements the full DOS MMIO contract at
+0x7FF0–0x7FFF (SD sector device, UART, console screen/keyboard,
+PSRAM bank register) plus the banked 8 MB PSRAM window at
+0x8000–0xBFFF, mirroring `../tools/f00_system.py`.
+
+- **Stop** halts DOS (or a running program); **Run** resumes it.
+- **Reset** in DOS mode reboots from the same disk (writes kept,
+  RAM disk cleared) and waits for Run. **Boot DOS** always starts
+  from a fresh embedded disk, so changes are lost unless downloaded.
+- **Download Disk** saves the current disk image; **Upload Disk**
+  boots DOS from an image file (e.g. one made by `../tools/f00fs.py`).
+
+The embedded image is generated, not hand-edited: after changing
+`../dos/` or `../programs/`, rerun `python3 ../tools/build_ide_dos.py`
+(deterministic; `--check` verifies freshness). Headless tests,
+including booting DOS and winning hangman, run with
+`node ../tools/test_web_ide.js`.
+
 ## Technical Implementation
 
 ### Assembler Architecture

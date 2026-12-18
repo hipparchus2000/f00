@@ -24,7 +24,9 @@ global.localStorage = { getItem: () => null, setItem: () => {} };
 // Evaluate only up to the global instances (skip UI wiring below).
 const cut = src.indexOf('// Global instances');
 eval(src.slice(0, cut) + '\nglobal.__F00Assembler = F00Assembler;' +
-     '\nglobal.__F00Simulator = F00Simulator; global.__OPCODES = OPCODES;');
+     '\nglobal.__F00Simulator = F00Simulator; global.__OPCODES = OPCODES;' +
+     '\nglobal.__DOS_IMAGE = DOS_IMAGE;' +
+     '\nglobal.__textToScancodes = textToScancodes;');
 
 let fails = 0;
 function check(cond, msg) {
@@ -193,6 +195,109 @@ HANDLER:
             `program-${prog.name}/${test.name} (${steps} steps)`);
     }
   }
+}
+
+// DOS system: MMIO contract spot checks, then boot the embedded
+// disk through the boot ROM and drive DOS with PS/2 scancodes:
+// DIR, RUN HANGMAN, guess XAPLE, expect YOU WIN.  Chunked stepping,
+// injecting each command only after its prompt appears.
+{
+  const sim = new global.__F00Simulator();
+  check(sim.readDataMem(0x7FF7) === 0xF001, 'MMIO ID = 0xF001');
+  check(sim.readDataMem(0x7FFB) === 1, 'SCR_CTRL reads screen present');
+  check(sim.readDataMem(0x7FFE) === 0x07, 'SCR_ATTR default 0x07');
+  // Screen putc / cursor / attr / scroll / clear
+  sim.writeDataMem(0x7FFE, 0x1F);
+  for (const ch of 'HI\n') sim.writeDataMem(0x7FF9, ch.charCodeAt(0));
+  check(sim.screenLines()[0] === 'HI' && sim.screenAttrs[0] === 0x1F &&
+        sim.readDataMem(0x7FFA) === 80, 'CONSOLE putc + attr + cursor');
+  sim.writeDataMem(0x7FFB, 2);               // scroll up
+  check(sim.screenLines()[0] === '' && sim.screenLines()[24] === '',
+        'SCR_CTRL scroll');
+  sim.writeDataMem(0x7FFB, 1);               // clear
+  check(sim.cursor === 0 && sim.screenText().trim() === '',
+        'SCR_CTRL clear');
+  // Keyboard: raw pop, status, UK shift/caps console translation
+  sim.injectScancodes([0x1C, 0xF0, 0x1C]);
+  check((sim.readDataMem(0x7FFD) & 0xFF01) === 0x0301,
+        'KB_STATUS ready + count');
+  check(sim.readDataMem(0x7FFC) === 0x1C, 'KB_DATA pops scancode');
+  sim.writeDataMem(0x7FFC, 0);               // clear queue
+  check(sim.readDataMem(0x7FFC) === 0, 'KB_DATA write clears queue');
+  sim.typeText('A"£');                       // shift paths, UK layout
+  check([sim.readDataMem(0x7FF9), sim.readDataMem(0x7FF9),
+         sim.readDataMem(0x7FF9)].join(',') === '65,34,163',
+        'CONSOLE getc UK shift translation (A " pound)');
+  sim.injectScancodes([0x58, 0xF0, 0x58]);   // Caps Lock on
+  sim.typeText('a');
+  check(sim.readDataMem(0x7FF9) === 65, 'CONSOLE getc caps lock');
+  check(global.__textToScancodes('\n').join(',') === '90,240,90',
+        'textToScancodes Enter make/break');
+  // PSRAM bank window isolation
+  sim.writeDataMem(0x7FF8, 0);
+  sim.writeDataMem(0x8000, 0x1234);
+  sim.writeDataMem(0x7FF8, 1);
+  sim.writeDataMem(0x8000, 0x5678);
+  sim.writeDataMem(0x7FF8, 0);
+  check(sim.readDataMem(0x8000) === 0x1234 &&
+        sim.readDataMem(0x7FF8) === 0, 'PSRAM banked window');
+  // SD over the embedded disk: INIT/READ sector 0, BPB signature
+  sim.bootDos();
+  check(sim.pc === 0x6000 && sim.diskImage.length === 10 * 1024 * 1024,
+        'bootDos loads boot ROM at 0x6000 + 10 MB disk');
+  sim.writeDataMem(0x7FF1, 0);
+  sim.writeDataMem(0x7FF2, 0);
+  sim.writeDataMem(0x7FF0, 1);               // INIT
+  check((sim.readDataMem(0x7FF0) & 0x09) === 0x09,
+        'SD INIT ready + CCS');
+  sim.writeDataMem(0x7FF0, 2);               // READ
+  sim.writeDataMem(0x7FF3, 510);             // DATA_PTR
+  check(sim.readDataMem(0x7FF4) === 0x55 &&
+        sim.readDataMem(0x7FF4) === 0xAA &&
+        sim.readDataMem(0x7FF3) === 0,
+        'SD DATA_BYTE sector 0 signature + pointer wrap');
+  check(global.__DOS_IMAGE.sectors.length > 0 &&
+        global.__DOS_IMAGE.bootWords.length > 0,
+        'embedded DOS image present');
+}
+{
+  const sim = new global.__F00Simulator();
+  sim.bootDos();
+  let halted = false;
+  // Step in chunks until predicate(screenText) or halt/limit.
+  // minChunks forces stepping first (the A> prompt is already on
+  // screen before a typed command is processed).
+  function runUntil(pred, label, maxChunks = 200, minChunks = 0) {
+    for (let chunk = 0; chunk < maxChunks; chunk++) {
+      if (chunk >= minChunks && pred(sim.screenText())) return true;
+      for (let i = 0; i < 100000; i++) {
+        const instr = sim.rom[sim.pc];
+        if ((instr >> 10) === global.__OPCODES.JUMPRIMM &&
+            (instr & 0x3FF) === 0) { halted = true; return false; }
+        if (!sim.step()) { halted = true; return false; }
+      }
+    }
+    console.log(`DOS screen at timeout (${label}):\n${sim.screenText()}`);
+    return pred(sim.screenText());
+  }
+  const atPrompt = (text) => text.trimEnd().endsWith('A>');
+  check(runUntil(atPrompt, 'boot') && !halted, 'DOS boots to A> prompt');
+  check(sim.screenText().includes('F00 DOS 1.0'), 'DOS banner on screen');
+
+  sim.typeText('DIR\n');
+  check(runUntil(atPrompt, 'DIR', 200, 1), 'DIR returns to prompt');
+  check(sim.screenText().includes('HANGMAN') &&
+        sim.screenText().includes('DOS'),
+        'DIR lists HANGMAN (and DOS.SYS)');
+
+  sim.typeText('RUN HANGMAN\n');
+  check(runUntil((t) => t.includes('GUESS:'), 'hangman start'),
+        'HANGMAN starts and prompts GUESS:');
+  sim.typeText('XAPLE');
+  check(runUntil((t) => t.includes('YOU WIN'), 'hangman win'),
+        'HANGMAN XAPLE wins (YOU WIN on screen)');
+  check(runUntil(atPrompt, 'back to DOS', 200, 1),
+        'returns to A> after HANGMAN');
 }
 
 console.log(fails === 0 ? 'WEB IDE TESTS: ALL PASS'

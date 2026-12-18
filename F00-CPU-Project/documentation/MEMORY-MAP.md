@@ -32,10 +32,10 @@ invents pin numbers.
 | `0x2000`–`0x3FFF` | Loaded program area (monitor `L`/`R` at `0x2000`, inside 16K-word BSRAM) |
 | `0x4000`–`0x7FEF` | Expansion (PSRAM window / larger RAM builds) |
 | `0x7FF0`–`0x7FF7` | SD-card controller MMIO (see `vhdl-implementation/soc/README.md`) |
-| `0x7FF8` | PSRAM bank register (reserved; PSRAM controller is stretch) |
-| `0x7FF9`–`0x7FFE` | Reserved MMIO (HDMI console / PS/2 keyboard, stretch) |
+| `0x7FF8` | PSRAM bank register |
+| `0x7FF9`–`0x7FFE` | Console/screen/keyboard MMIO (see `documentation/DOS.md`) |
 | `0x7FFF` | UART: store = transmit byte, load = received byte |
-| `0x8000`–`0xBFFF` | PSRAM bank window (16K words per bank, stretch) |
+| `0x8000`–`0xBFFF` | PSRAM bank window (16K words per bank; DOS RAM disk) |
 | `0xC000`–`0xFFFF` | Expansion / framebuffer window (stretch) |
 
 MMIO stores are suppressed from RAM. The monitor contract: entry
@@ -64,32 +64,38 @@ write below `0x2000` except the UART.
   (`vhdl-implementation/soc/f00_sd_card.vhd`, CMD17/CMD24 block
   read/write, simulated against a behavioural card model).
 
-## Boot sequence (design; boot ROM not yet implemented)
+## Boot sequence (implemented in simulator; Tang BSRAM init)
 
 1. FPGA configures from SPI flash; BSRAM is initialised with a
    small boot ROM at `0x0000` (BSRAM init contents).
 2. Boot ROM initialises the SD card over SPI (CMD0/CMD8/ACMD41).
-3. Boot ROM reads the DOS image from a fixed sector (or, stretch,
-   a FAT file) into RAM at `0x0000` and jumps to it.
+3. Boot ROM (`dos/boot.f00`) parses the FAT16 BPB, finds
+   `DOS.SYS` in the root directory, follows its cluster chain
+   loading it into RAM at `0x0000`, and jumps to it.
 4. If no card or no image: fall back to the monitor image in
    SPI flash/BSRAM, banner + `F00> ` prompt on the UART
    (USB-C BL702 bridge) so the board is usable with just a cable.
 5. Monitor `L` loads hex over UART today; loading from SD is the
    same code path once the boot ROM exists.
 
-## Peripherals (documented, stretch)
+## Peripherals
 
-* **HDMI text console**: 80x25 character buffer (2,000 words) in
-  BSRAM or PSRAM, font ROM in BSRAM, TMDS output. Registers
-  reserved at `0x7FF9`–`0x7FFE`. Not implemented.
-* **PS/2 keyboard via GPIO**: two GPIO pins (clock/data), shift
-  register + scancode FIFO, interrupt on keypress. Not
-  implemented; UART input covers bring-up.
+* **HDMI text console**: 80x25 character+attribute buffer, font
+  ROM, TMDS output (`vhdl-implementation/tang/f00_video_text.vhd`,
+  testbench-verified; Gowin serialiser primitives unverified).
+* **PS/2 keyboard via GPIO**: receiver + scancode FIFO + UK
+  translation (`f00_ps2_kbd.vhd`, testbench-verified; level
+  shifting needed, see tang README).
+* **PSRAM**: banked window + DOS RAM disk; simulator complete,
+  VHDL adapter to Gowin PSRAM IP unverified (behavioural
+  architecture testbench-verified).
 
 ## What is implemented vs documented
 
-Implemented and simulated: unified-memory SoC (CPU + RAM + UART +
-SD/SPI) in `vhdl-implementation/soc/`, monitor/DOS with load/run,
-program library, simulator parity. Documented only: boot ROM,
-PSRAM controller/banking, HDMI console, PS/2 keyboard, FAT.
-Synthesis and real-board bring-up have not been run yet.
+Implemented and simulated: unified-memory SoC, DOS + boot ROM
+booting from FAT16 storage with screen/keyboard/RAM disk in the
+system simulator and web IDE, Tang top-level VHDL package with
+video/keyboard/PSRAM testbenches passing. Not yet: Gowin
+synthesis/place-and-route, PSRAM IP reconciliation, real-board
+bring-up. See `documentation/DOS.md` and
+`vhdl-implementation/tang/README.md`.

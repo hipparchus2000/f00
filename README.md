@@ -2,7 +2,7 @@
 
 # F00 CPU Project
 
-A complete development environment and implementation for the F00 16-bit embedded CPU, originally designed by Jeff Davies in 1999.
+A complete development environment and implementation for the F00 16-bit embedded CPU, originally designed by Jeff Davies in 1999 — web IDE, VHDL CPU, DOS and software library, and a full FPGA system for the Tang Nano 9K.
 [try IDE](https://raw.githack.com/hipparchus2000/f00/master/F00-CPU-Project/web-ide/f00-web-ide.html)
 
 ## 🚀 Quick Start
@@ -21,28 +21,33 @@ Try these sample programs in the `F00-CPU-Project/examples/` folder:
 - `memory-test.f00` - Memory read/write verification
 - `fibonacci.f00` - Fibonacci sequence generator
 
-### Program library and monitor/DOS
-`F00-CPU-Project/programs/` holds hangman, guess, wumpus-lite,
-arithmetic quiz, banner and a monitor/DOS (help/dir/load/run over
-UART, unified memory so loaded programs execute). Sources, assembled
-images, manifest with exact expected outputs:
+### Program library and DOS
+`F00-CPU-Project/programs/` holds a full software library: a
+COMMAND-style DOS with subdirectories, PATH, batch files, history
+and tab completion, plus BASIC, FORTH, ELIZA, a nano-style editor,
+vi, a SuperCalc-style spreadsheet, WordPro, adventure and Trek
+games, Galaxian/Pac-Man-style arcade games, the Kip and June
+bitmap platformers, music, and Unix-style utilities (grep, sort,
+wc, hex, disassembler). Sources, assembled images, manifest with
+exact expected outputs:
 `python3 F00-CPU-Project/tools/build_programs.py`. Instruction test
 suite (every opcode, flags, branches, traps, MMU, protection) in
 `F00-CPU-Project/tests/instruction/`; memory map and Tang Nano 9K
 boot sequence in `F00-CPU-Project/documentation/MEMORY-MAP.md`,
 DOS/console contract in `F00-CPU-Project/documentation/DOS.md`.
 
-### Tang Nano 9K hardware (source complete, board bring-up pending)
-Complete bitstream source for a Sipeed Tang Nano 9K (Gowin
-GW1NR-9C): CPU + unified RAM + SD/TF + UART + HDMI text/bitmap
-console with AY sound over HDMI audio + PS/2 keyboard + banked
-8 MB PSRAM window, DOS booting from a raw FAT16 TF card.
-Everything portable is GHDL-simulated and passing; nothing has
-been through Gowin synthesis or real hardware yet. Start with
+### Tang Nano 9K FPGA
+The F00 runs on FPGA hardware: a complete VHDL system for the
+Sipeed Tang Nano 9K (Gowin GW1NR-9C) — CPU + unified RAM + SD/TF
+storage + UART + HDMI text/bitmap console with AY sound over HDMI
+audio + PS/2 keyboard + banked 8 MB PSRAM window, DOS booting
+from a raw FAT16 TF card straight to an `A:\>` prompt. The whole
+design is GHDL-simulated and passing, with Gowin build and
+programming scripts ready to go. Start with
 [`F00-CPU-Project/vhdl-implementation/tang/README.md`](F00-CPU-Project/vhdl-implementation/tang/README.md)
 (architecture, pin sources, Gowin build steps) and
 [`F00-CPU-Project/documentation/TANG-BRINGUP.md`](F00-CPU-Project/documentation/TANG-BRINGUP.md)
-(staged board-arrival checklist).
+(staged board bring-up checklist).
 
 ## 📁 Project Structure
 
@@ -125,7 +130,7 @@ START:  LOADIMM R0,32767    ; UART address
 
 ### For Hardware Engineers  
 - **[VHDL Implementation](F00-CPU-Project/vhdl-implementation/)** - Complete CPU in portable VHDL (ISM sequencer + datapath/ALU/register file/MMU), GHDL-verified against a golden model; runs the example programs
-- **[Tang Nano 9K](F00-CPU-Project/vhdl-implementation/tang/README.md)** - Board top level, pin constraints with sources, Gowin build (`build_gowin.tcl`, UNVERIFIED), and the [bring-up checklist](F00-CPU-Project/documentation/TANG-BRINGUP.md)
+- **[Tang Nano 9K FPGA](F00-CPU-Project/vhdl-implementation/tang/README.md)** - Board top level, pin constraints with sources, Gowin build and programming scripts (`build_gowin.tcl`, `program.sh`), and the [bring-up checklist](F00-CPU-Project/documentation/TANG-BRINGUP.md)
 
 ## 🎮 Instruction Set Highlights
 

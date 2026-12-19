@@ -8,8 +8,8 @@ volume size so the cluster count stays in the FAT16 range
 flexible up to 32 GB; a FAT16 volume caps at 2 GB, so on a larger
 image the filesystem occupies the first 2 GB and the rest is unused
 (stated honestly rather than pretending FAT16 stretches to 32 GB).
-Root directory only, 8.3 names -- that is all the DOS reads, and
-all these tools write.  The image should mount as FAT16 on a PC;
+Subdirectories and 8.3 names are supported; paths may use
+/ or backslash separators (for example APPS/EDIT.F00).  The image should mount as FAT16 on a PC;
 that interchange is by construction (standard BPB/FAT/root layout),
 verified here by independent re-parsing in the tests.
 
@@ -33,7 +33,8 @@ to 16384, matching its shifted LOADAREA marker.
 CLI:
     f00fs.py mkfs IMAGE [--size-mb N | --size-bytes N]
     f00fs.py add IMAGE FILE [--name NAME]
-    f00fs.py ls IMAGE
+    f00fs.py ls IMAGE [DIRECTORY]
+    f00fs.py mkdir IMAGE NAME
     f00fs.py extract IMAGE NAME [OUTPUT|-]
     f00fs.py install IMAGE [--programs-dir DIR] [--size-mb N]
     f00fs.py info IMAGE
@@ -63,6 +64,11 @@ PROGRAMS = ('hangman', 'guess', 'wumpus', 'quiz', 'banner', 'monitor',
             'edit', 'vi', 'calc', 'wordpro', 'basic', 'forth', 'eliza', 'advent', 'trek', 'robots', 'snake', 'blocks', 'hex', 'grep', 'sort', 'wc', 'term',
             'cal', 'rpn', 'disasm', 'music', 'galaxian', 'pacman',
             'gridfire', 'kip', 'june')
+GAMES = ('hangman', 'guess', 'wumpus', 'quiz', 'banner', 'eliza',
+         'advent', 'trek', 'robots', 'snake', 'blocks', 'galaxian',
+         'pacman', 'gridfire', 'kip', 'june')
+APPS = tuple(p for p in PROGRAMS if p not in GAMES)
+SHELL = ('command', 'cmdio', 'cmdutil', 'cmdbat')
 
 _NAME_RE = re.compile(r"^[A-Z0-9$%'\-_@~`!(){}^#&]{1,8}"
                       r"(\.[A-Z0-9$%'\-_@~`!(){}^#&]{1,3})?$")
@@ -190,10 +196,27 @@ def info(path):
 
 
 def _check_name(name):
-    name = os.path.basename(str(name)).upper()
+    name = str(name).upper()
     if not _NAME_RE.match(name) or name.split('.')[0] in _RESERVED:
         raise ValueError(f'not a valid 8.3 file name: {name!r}')
     return name
+
+
+def _split_path(path):
+    parts = [x for x in str(path).replace('\\', '/').split('/')
+             if x not in ('', '.')]
+    if not parts:
+        raise ValueError(f'empty path: {path!r}')
+    out = []
+    for part in parts:
+        if part == '..':
+            if out:
+                out.pop()
+        else:
+            out.append(_check_name(part))
+    if not out:
+        raise ValueError(f'empty path: {path!r}')
+    return out
 
 
 def _raw_name(name):
@@ -251,24 +274,60 @@ class _Fat16:
         self.close()
 
     # -- directory --------------------------------------------------
-    def entries(self):
-        """(index, entry-dict) for live regular files."""
-        for i in range(self.geo['root_entries']):
-            e = self.root[i * 32:(i + 1) * 32]
+    def dir_bytes(self, cluster=0):
+        if cluster == 0:
+            return bytearray(self.root)
+        size = len(self.chain(cluster)) * self.geo['cluster_bytes']
+        return bytearray(self.read_chain(cluster, size))
+
+    def write_dir(self, cluster, data):
+        if cluster == 0:
+            self.root = bytearray(data)
+        else:
+            self.write_chain(self.chain(cluster), bytes(data))
+        self.dirty = True
+
+    def entries_in(self, cluster=0):
+        """(index, entry-dict) for live files/directories in a dir."""
+        raw = self.dir_bytes(cluster)
+        for i in range(len(raw) // 32):
+            e = raw[i * 32:(i + 1) * 32]
             if e[0] == 0x00:
                 break
-            if e[0] == 0xE5 or e[11] == 0x0F or e[11] & 0x18:
-                continue                 # deleted / LFN / vol+dir
+            if e[0] == 0xE5 or e[11] == 0x0F or e[11] & 0x08:
+                continue                 # deleted / LFN / volume
             first, = struct.unpack_from('<H', e, 26)
             size, = struct.unpack_from('<I', e, 28)
             yield i, {'name': _display_name(e[:11]), 'size': size,
                       'first_cluster': first, 'attr': e[11]}
 
-    def find(self, name):
-        for i, entry in self.entries():
+    def entries(self):
+        return self.entries_in(0)
+
+    def find_in(self, cluster, name):
+        for i, entry in self.entries_in(cluster):
             if entry['name'] == name:
                 return i, entry
         return None, None
+
+    def find(self, name):
+        return self.find_in(0, name)
+
+    def resolve_dir(self, parts):
+        cluster = 0
+        for part in parts:
+            _i, entry = self.find_in(cluster, part)
+            if entry is None or not entry['attr'] & 0x10:
+                raise FileNotFoundError(
+                    f"directory {'/'.join(parts)} not found")
+            cluster = entry['first_cluster']
+        return cluster
+
+    def find_path(self, path):
+        parts = _split_path(path)
+        parent = self.resolve_dir(parts[:-1])
+        index, entry = self.find_in(parent, parts[-1])
+        return parent, index, entry
 
     # -- clusters ---------------------------------------------------
     def _cluster_off(self, cluster):
@@ -320,29 +379,86 @@ class _Fat16:
             self.f.write(chunk)
 
 
-def list_files(path):
-    """[{'name', 'size', 'first_cluster', 'attr'}, ...] in root."""
+def list_files(path, directory=''):
+    """Entries in root, or in a subdirectory path such as APPS."""
     with _Fat16(path) as fs:
-        return [entry for _i, entry in fs.entries()]
+        cluster = 0
+        if directory:
+            cluster = fs.resolve_dir(_split_path(directory))
+        return [entry for _i, entry in fs.entries_in(cluster)]
+
+
+def _entry_bytes(name, attr, first_cluster, size):
+    date, time = _dos_datetime()
+    entry = bytearray(32)
+    entry[:11] = _raw_name(name)
+    entry[11] = attr
+    struct.pack_into('<H', entry, 14, time)
+    struct.pack_into('<H', entry, 16, date)
+    struct.pack_into('<H', entry, 18, date)
+    struct.pack_into('<H', entry, 22, time)
+    struct.pack_into('<H', entry, 24, date)
+    struct.pack_into('<H', entry, 26, first_cluster)
+    struct.pack_into('<I', entry, 28, size)
+    return entry
+
+
+def _free_slot(fs, parent):
+    raw = fs.dir_bytes(parent)
+    for i in range(len(raw) // 32):
+        if raw[i * 32] in (0x00, 0xE5):
+            return raw, i
+    if parent == 0:
+        raise ValueError('root directory full')
+    # Extend subdirectory by one zeroed cluster.
+    chain = fs.chain(parent)
+    new = fs.alloc_chain(1)[0]
+    fs.fat[chain[-1]] = new
+    fs.write_chain([new], b'\0' * fs.geo['cluster_bytes'])
+    raw = fs.dir_bytes(parent)
+    return raw, len(raw) // 32 - fs.geo['cluster_bytes'] // 32
+
+
+def mkdir(path, name):
+    """Create a subdirectory (parents must exist)."""
+    parts = _split_path(name)
+    with _Fat16(path) as fs:
+        parent = fs.resolve_dir(parts[:-1])
+        _i, old = fs.find_in(parent, parts[-1])
+        if old is not None:
+            if old['attr'] & 0x10:
+                return {'name': '/'.join(parts), 'size': 0}
+            raise ValueError(f"{parts[-1]} exists and is not a directory")
+        cluster = fs.alloc_chain(1)[0]
+        raw = bytearray(fs.geo['cluster_bytes'])
+        raw[0:32] = _entry_bytes('.', 0x10, cluster, 0)
+        # _raw_name('.') is not valid 8.3; patch dot entries directly.
+        raw[0:11] = b'.          '
+        raw[32:64] = _entry_bytes('..', 0x10, parent, 0)
+        raw[32:43] = b'..         '
+        fs.write_chain([cluster], bytes(raw))
+        raw, index = _free_slot(fs, parent)
+        raw[index * 32:(index + 1) * 32] = _entry_bytes(
+            parts[-1], 0x10, cluster, 0)
+        fs.write_dir(parent, raw)
+    return {'name': '/'.join(parts), 'size': 0}
 
 
 def add_file(path, name, data):
-    """Add (or replace) a root file with bytes data."""
-    name = _check_name(name)
+    """Add (or replace) a file; name may be APPS/EDIT.F00."""
+    parts = _split_path(name)
+    leaf = parts[-1]
     data = bytes(data)
     with _Fat16(path) as fs:
-        index, old = fs.find(name)
+        parent = fs.resolve_dir(parts[:-1])
+        index, old = fs.find_in(parent, leaf)
+        if old is not None and old['attr'] & 0x10:
+            raise ValueError(f'{name} is a directory')
+        raw = None
         if old is None:
-            for i in range(fs.geo['root_entries']):
-                if fs.root[i * 32] in (0x00, 0xE5):
-                    index = i
-                    break
-            else:
-                raise ValueError('root directory full')
+            raw, index = _free_slot(fs, parent)
         cb = fs.geo['cluster_bytes']
         needed = -(-len(data) // cb) if data else 0
-        # Check capacity before freeing any replaced file, so a
-        # disk-full failure leaves the image untouched.
         free = sum(1 for c in range(2, fs.geo['cluster_count'] + 2)
                    if fs.fat[c] == 0)
         reusable = len(fs.chain(old['first_cluster'])) if old else 0
@@ -350,31 +466,23 @@ def add_file(path, name, data):
             raise ValueError('disk full')
         if old is not None:
             fs.free_chain(old['first_cluster'])
+            raw = fs.dir_bytes(parent)
         chain = fs.alloc_chain(needed) if data else []
         fs.write_chain(chain, data)
-        date, time = _dos_datetime()
-        entry = bytearray(32)
-        entry[:11] = _raw_name(name)
-        entry[11] = 0x20                         # archive
-        struct.pack_into('<H', entry, 14, time)  # create time
-        struct.pack_into('<H', entry, 16, date)
-        struct.pack_into('<H', entry, 18, date)  # access date
-        struct.pack_into('<H', entry, 22, time)  # write time
-        struct.pack_into('<H', entry, 24, date)
-        struct.pack_into('<H', entry, 26, chain[0] if chain else 0)
-        struct.pack_into('<I', entry, 28, len(data))
-        fs.root[index * 32:(index + 1) * 32] = entry
-        fs.dirty = True
-    return {'name': name, 'size': len(data)}
+        raw[index * 32:(index + 1) * 32] = _entry_bytes(
+            leaf, 0x20, chain[0] if chain else 0, len(data))
+        fs.write_dir(parent, raw)
+    return {'name': '/'.join(parts), 'size': len(data)}
 
 
 def extract_file(path, name):
-    """Bytes of a root file."""
-    name = _check_name(name)
+    """Bytes of a file; name may include subdirectories."""
     with _Fat16(path) as fs:
-        _i, entry = fs.find(name)
+        _parent, _i, entry = fs.find_path(name)
         if entry is None:
             raise FileNotFoundError(f'{name} not in {path}')
+        if entry['attr'] & 0x10:
+            raise ValueError(f'{name} is a directory')
         return fs.read_chain(entry['first_cluster'], entry['size'])
 
 
@@ -382,15 +490,17 @@ read_file = extract_file
 
 
 def delete_file(path, name):
-    """Delete a root file; True if it existed."""
-    name = _check_name(name)
+    """Delete a file (not a directory); True if it existed."""
     with _Fat16(path) as fs:
-        index, entry = fs.find(name)
+        parent, index, entry = fs.find_path(name)
         if entry is None:
             return False
+        if entry['attr'] & 0x10:
+            raise ValueError(f'{name} is a directory')
         fs.free_chain(entry['first_cluster'])
-        fs.root[index * 32] = 0xE5
-        fs.dirty = True
+        raw = fs.dir_bytes(parent)
+        raw[index * 32] = 0xE5
+        fs.write_dir(parent, raw)
         return True
 
 
@@ -482,7 +592,9 @@ def parse_program(data):
 README_TXT = (
     'F00 DOS DISK\r\n'
     '============\r\n'
-    'Run a program by typing its name, e.g. EDIT NOTE.TXT\r\n'
+    'Prompt shows drive and folder, e.g. A:\\> or A:\\GAMES>\r\n'
+    'Programs live in APPS and GAMES; PATH finds them by bare name,\r\n'
+    'e.g. EDIT NOTE.TXT or KIP.  CD APPS, CD .., DIR, TYPE file.\r\n'
     'Editors: EDIT (nano-like) VI WORDPRO CALC (spreadsheet)\r\n'
     'Languages: BASIC FORTH\r\n'
     'Games: HANGMAN GUESS WUMPUS QUIZ ADVENT TREK ROBOTS ELIZA\r\n'
@@ -490,6 +602,9 @@ README_TXT = (
     'Bitmap: KIP (Commander Kip) JUNE (June of the Jungle)\r\n'
     'Sound: MUSIC (AY 3-channel demo, HDMI/WebAudio)\r\n'
     'Utilities: HEX GREP SORT WC TERM CAL RPN DISASM MONITOR\r\n'
+    'MD/RD make/remove folders. COPY/DEL/DIR take wildcards.\r\n'
+    'Batch files: NAME.BAT, %1-%4, GOTO, CALL, ECHO, SHIFT.\r\n'
+    'A:\\AUTOEXEC.BAT runs at boot. TAB completes, up-arrow recalls.\r\n'
     'Files on A: (SD) or R: (RAM disk), 8.3 names.\r\n'
     '.F00 format: 16-byte F00P header, code at 2000 hex,\r\n'
     'data at 3000 hex, R0 = CONSOLE (7FF9 hex).\r\n'
@@ -498,10 +613,10 @@ README_TXT = (
 
 def install_programs(image_path, programs_dir=None,
                      size_bytes=DEFAULT_SIZE):
-    """Put the program library + README.TXT on an image.
+    """Put shell overlays, APPS/GAMES library + README.TXT on image.
 
     Creates the image (mkfs, size_bytes) if it does not exist.
-    Returns the list of file names installed.
+    Returns installed paths (for example APPS/EDIT.F00).
     """
     if programs_dir is None:
         programs_dir = os.path.join(
@@ -509,17 +624,25 @@ def install_programs(image_path, programs_dir=None,
                 os.path.abspath(__file__))), 'programs')
     if not os.path.exists(image_path):
         mkfs(image_path, size_bytes)
+    mkdir(image_path, 'APPS')
+    mkdir(image_path, 'GAMES')
     names = []
+    for prog in SHELL:
+        with open(os.path.join(programs_dir, prog + '.f00')) as f:
+            blob = build_program(f.read())
+        name = prog.upper() + '.F00'
+        add_file(image_path, name, blob)
+        names.append(name)
     for prog in PROGRAMS:
         with open(os.path.join(programs_dir, prog + '.f00')) as f:
             blob = build_program(f.read(), monitor=(prog == 'monitor'))
-        name = prog.upper() + '.F00'
+        folder = 'GAMES' if prog in GAMES else 'APPS'
+        name = f'{folder}/{prog.upper()}.F00'
         add_file(image_path, name, blob)
         names.append(name)
     add_file(image_path, 'README.TXT', README_TXT.encode('ascii'))
     names.append('README.TXT')
     return names
-
 
 
 def build_dos_sys(dos_path=None):
@@ -593,8 +716,12 @@ def main(argv=None):
     p.add_argument('image')
     p.add_argument('file')
     p.add_argument('--name', default=None, help='8.3 name in image')
-    p = sub.add_parser('ls', help='list root directory')
+    p = sub.add_parser('ls', help='list directory')
     p.add_argument('image')
+    p.add_argument('directory', nargs='?', default='')
+    p = sub.add_parser('mkdir', help='create a subdirectory')
+    p.add_argument('image')
+    p.add_argument('name')
     p = sub.add_parser('extract', help='extract a file from the image')
     p.add_argument('image')
     p.add_argument('name')
@@ -626,13 +753,16 @@ def main(argv=None):
                 data = f.read()
             name = args.name or os.path.basename(args.file)
             add_file(args.image, name, data)
-            print(f'{_check_name(name)} {len(data)} bytes')
+            print(f"{'/'.join(_split_path(name))} {len(data)} bytes")
         elif args.cmd == 'ls':
-            for entry in list_files(args.image):
-                print(f"{entry['name']:<12} {entry['size']:>10}")
+            for entry in list_files(args.image, args.directory):
+                mark = '/' if entry['attr'] & 0x10 else ''
+                print(f"{entry['name'] + mark:<12} {entry['size']:>10}")
+        elif args.cmd == 'mkdir':
+            print(mkdir(args.image, args.name)['name'])
         elif args.cmd == 'extract':
             data = extract_file(args.image, args.name)
-            output = args.output or _check_name(args.name)
+            output = args.output or _split_path(args.name)[-1]
             if output == '-':
                 sys.stdout.buffer.write(data)
             else:

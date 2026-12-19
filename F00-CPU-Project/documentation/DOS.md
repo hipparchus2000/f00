@@ -51,8 +51,8 @@ Words are little-endian byte pairs. The RAM disk lives here.
 
 | Range | Use |
 |---|---|
-| `0x0000`–`0x196F` | DOS code |
-| `0x1C40`–`0x1FFF` | DOS data, strings, sector buffers, stack |
+| `0x0000`–`0x1D3F` | resident DOS code (7,219 words, limit 7,488) |
+| `0x1D40`–`0x1FFF` | resident DOS data/strings/buffers/stack (697 words) |
 | `0x2000`–`0x2FFF` | loaded program code |
 | `0x3000`–`0x3FFF` | loaded program data |
 | `0x6000` | boot ROM (simulator placement; BSRAM init on hardware) |
@@ -72,11 +72,17 @@ Everything DOS + program fits the Tang's 16K-word BSRAM window.
   2 GB and the rest is unused — stated honestly rather than
   pretending FAT16 stretches to 32 GB. PC interchange works:
   the image mounts as a FAT16 volume.
-* Host tools `tools/f00fs.py`: `mkfs`, `add`, `ls`, `extract`,
-  `install` (puts the program library + README.TXT in as files).
-* RAM disk `R:`: 4 MB FAT16 volume in PSRAM, auto-formatted by
-  the DOS at boot if blank, `FORMAT R:` to reformat. `A:` is the
-  SD/storage image.
+* Subdirectories are supported (8.3 components, `.`/`..`, drive
+  prefixes).  The shipped disk has shell overlays and README in the
+  root, applications in `APPS`, games in `GAMES`, and the default
+  `PATH=\APPS;\GAMES` finds programs by bare name.
+* Host tools `tools/f00fs.py`: `mkfs`, `add`, `ls [dir]`, `mkdir`,
+  `extract`, `install` (shell overlays + APPS/GAMES library +
+  README.TXT); paths may include subdirectories.
+* RAM disk `R:`: 4 MB FAT16 volume in PSRAM (banks 0–63),
+  formatted by the shell on first load if blank, `FORMAT R:` to
+  reformat. `A:` is the SD/storage image.  Shell state (cwd, PATH,
+  history, batch, software date/time) lives in bank 255.
 
 ## Program files (.F00)
 
@@ -90,14 +96,26 @@ That is the program contract: entry with R0 = console, SYSCALL
 (R1=0) to exit, illegal instruction traps back to DOS with an
 error message.
 
-`SYSCALL` with `R1` in `0xF001`–`0xF006` is a DOS API call that
+`SYSCALL` with `R1` in `0xF001`–`0xF009` is a DOS API call that
 returns to the program (result in `R1`, other registers except
 R0 may be clobbered): getkey blocking/non-blocking (ASCII/control
 codes, Ctrl+letter = 1–26, arrows/Home/End/PgUp/PgDn/Delete =
-256–264), read file, write file (create/truncate), delete file,
-and get command-line arguments (text after the program name).
-Names and buffers are packed bytes, two per word little-endian.
-Full table in `dos/README.md`.
+256–264), read/write/delete file by path, get command-line
+arguments, exit, exec a program by path, and a service call
+(parameter block: list/stat/alloc/delete-entry/cd/getcwd/create/
+read-at/geometry/sector I/O/set-drive/mount/set-FAT) used by the
+shell overlays.  Names and buffers are packed bytes, two per word
+little-endian.  Full table in `dos/README.md`.
+
+The resident DOS is only the kernel (mount/FAT/sector I/O, path
+parsing, directory scan, loading, API).  The shell is
+`COMMAND.F00` plus `CMDIO.F00`/`CMDUTIL.F00`/`CMDBAT.F00`
+overlays, written in the app Python subset
+(`programs/src/command.py` etc., shared `shell_common.py`) and
+loaded at boot and after every program exit, COMMAND.COM-style.
+A resident-only shell did not fit (7,873 words measured incomplete
+against the 7,488-word limit), and expanding into program space
+would break large apps.
 
 ## Boot
 
@@ -110,19 +128,29 @@ is loaded at `0x6000` with PC there.
 
 ## DOS commands
 
-`HELP`, `DIR [R:]`, `RUN name` (or bare name, default `.F00`,
-`R:` prefix for RAM disk), `TYPE name`, `DEL name`,
-`COPY name` (A: to R:), `FORMAT R:`, `CLS`, `VER`, `QUIT`.
+Prompt shows drive and cwd (`A:\>`, `A:\GAMES>`).  Commands are
+case-insensitive: `HELP`, paged `DIR` (directories as `[APPS]`,
+exact sizes, count/byte/free footer, wildcards), `CD`/`CHDIR`,
+`MD`/`MKDIR`, `RD`/`RMDIR`, `RUN` or bare name (`.F00` default,
+`.BAT` batch, cwd then `PATH` search), paged `TYPE`, wildcard
+`DEL`/`ERASE` and `COPY`, `FORMAT R:`, `PATH`, `FREE`, `MEM`,
+`DATE`/`TIME` (software state only — no RTC, so it does not tick),
+`ECHO`, `REM`, `PAUSE`, `CLS`, `VER`, `QUIT`.  Batch files support
+`%1`–`%4`, `%%`, `@`, `ECHO ON/OFF`, `:label`/`GOTO`, `CALL`
+(four levels), `SHIFT`; `A:\AUTOEXEC.BAT` runs at boot.  Tab
+completion and four-line up/down history are in the line editor.
 Input is raw PS/2 scancodes translated in the DOS (UK layout,
-shift state, break codes) with UART RX as fallback; output goes
-to screen and UART mirror.
+shift state, break codes) with UART RX as fallback.
 
 ## Honest limits
 
 Screen/PS/2/PSRAM VHDL does not exist yet — this contract is
 what it must match. Programs run in supervisor mode (no MMU
-confinement yet). FAT16 only, root directory only, 8.3 names.
-RAM disk contents vanish at power-off, as RAM disks do.
+confinement yet). FAT16 with subdirectories, 8.3 names only (no
+long filenames).  Batch has no `%0`/`IF`/`FOR`.  DATE/TIME do not
+tick (no RTC).  DIR lists at most 32 entries per directory (shell
+list buffer); tab completion scans 16.  RAM disk contents vanish
+at power-off, as RAM disks do.
 
 
 ## Sound: AY-3-8910-style synth at 0x7FE0

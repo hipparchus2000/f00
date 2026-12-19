@@ -3,7 +3,7 @@
 --   Phase 2 (no DOS.SYS): root entry renamed -> NO DOS.
 --   Phase 3 (good card): image-backed SD model holding the
 --     standard f00fs FAT16 boot image; boot ROM must load
---     DOS.SYS, DOS banner + A> prompt appear on UART, DIR
+--     DOS.SYS, DOS banner + A:\> prompt appear on UART, DIR
 --     (typed over UART RX fallback) lists DOS.SYS.
 -- Failed boots leave stub+boot ROM intact, so one SoC is
 -- reset between phases with the card image reloaded.
@@ -441,7 +441,7 @@ begin
         -- Phase 3: good card -> DOS.SYS loads, banner, prompt
         reboot(0);
         wait_contains("F00 DOS 1.0", 60_000_000, "banner");
-        wait_contains("A> ", 60_000_000, "prompt");
+        wait_contains("A:\> ", 60_000_000, "prompt");
         check(not contains(uart_buf, uart_base, uart_n, "NO DOS"),
               "good card printed NO DOS");
         check(not contains(uart_buf, uart_base, uart_n,
@@ -450,15 +450,15 @@ begin
         check(n_cmd17 >= 34,
               "boot read sectors cmd17=" & integer'image(n_cmd17));
 
-        -- DIR over UART RX fallback lists programs + DOS
+        -- DIR over UART RX fallback lists folders; DIR GAMES lists programs
         -- (names print space-padded, no dot: "DOS     SYS")
         uart_base <= uart_n;
         tick(2);
-        uart_send_str("DIR");
+        uart_send_str("DIR GAMES");
         uart_send(x"0D");
-        wait_contains("HANGMAN", 60_000_000, "DIR lists HANGMAN");
-        wait_contains("DOS", 1_000_000, "DIR lists DOS");
-        wait_contains("A> ", 5_000_000, "prompt returns");
+        wait_contains("HANGMAN", 60_000_000, "DIR GAMES lists HANGMAN");
+        wait_contains("bytes free", 5_000_000, "DIR free-space footer");
+        wait_contains("A:\> ", 5_000_000, "prompt returns");
 
         tick(2);
         if errors = 0 then

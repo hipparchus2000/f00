@@ -174,23 +174,21 @@ class Fat16Test(unittest.TestCase):
 
     def test_install_programs_and_cli(self):
         names = f00fs.install_programs(self.img)  # creates 10 MB image
-        self.assertEqual(names, ['HANGMAN.F00', 'GUESS.F00',
-                                 'WUMPUS.F00', 'QUIZ.F00',
-                                 'BANNER.F00', 'MONITOR.F00',
-                                 'EDIT.F00', 'VI.F00', 'CALC.F00',
-                                 'WORDPRO.F00', 'BASIC.F00',
-                                 'FORTH.F00', 'ELIZA.F00',
-                                 'ADVENT.F00',
-                                 'TREK.F00', 'ROBOTS.F00',
-                                 'SNAKE.F00', 'BLOCKS.F00',
-                                 'HEX.F00', 'GREP.F00', 'SORT.F00',
-                                 'WC.F00', 'TERM.F00', 'CAL.F00',
-                                 'RPN.F00', 'DISASM.F00', 'MUSIC.F00',
-                                 'GALAXIAN.F00', 'PACMAN.F00',
-                                 'GRIDFIRE.F00', 'KIP.F00',
-                                 'JUNE.F00', 'README.TXT'])
-        listed = [e['name'] for e in f00fs.list_files(self.img)]
-        self.assertEqual(sorted(listed), sorted(names))
+        self.assertEqual(names[:5], ['COMMAND.F00', 'CMDIO.F00',
+                                     'CMDUTIL.F00', 'CMDBAT.F00',
+                                     'GAMES/HANGMAN.F00'])
+        self.assertIn('APPS/EDIT.F00', names)
+        self.assertIn('GAMES/KIP.F00', names)
+        self.assertEqual(names[-1], 'README.TXT')
+        root = [e['name'] for e in f00fs.list_files(self.img)]
+        self.assertEqual(sorted(root),
+                         sorted(['APPS', 'GAMES', 'COMMAND.F00',
+                                 'CMDIO.F00', 'CMDUTIL.F00',
+                                 'CMDBAT.F00', 'README.TXT']))
+        apps = [e['name'] for e in f00fs.list_files(self.img, 'APPS')]
+        games = [e['name'] for e in f00fs.list_files(self.img, 'GAMES')]
+        self.assertIn('EDIT.F00', apps)
+        self.assertIn('HANGMAN.F00', games)
         for name in names[:-1]:
             self.assertEqual(
                 f00fs.parse_program(
@@ -198,9 +196,16 @@ class Fat16Test(unittest.TestCase):
                 0x2000, name)
         self.assertIn(b'HANGMAN',
                       f00fs.extract_file(self.img, 'README.TXT'))
+        # Subdirectory add/extract/delete by path.
+        f00fs.mkdir(self.img, 'APPS/WORK')
+        f00fs.add_file(self.img, 'APPS/WORK/NOTE.TXT', b'hello')
+        self.assertEqual(
+            f00fs.extract_file(self.img, 'apps\\work\\note.txt'),
+            b'hello')
+        self.assertTrue(f00fs.delete_file(self.img, 'APPS/WORK/NOTE.TXT'))
         # CLI smoke test.
         cli = [sys.executable, os.path.join(ROOT, 'tools', 'f00fs.py')]
-        out = subprocess.run(cli + ['ls', self.img],
+        out = subprocess.run(cli + ['ls', self.img, 'GAMES'],
                              capture_output=True, text=True, check=True)
         self.assertIn('HANGMAN.F00', out.stdout)
         extracted = os.path.join(self.tmp.name, 'out.txt')
@@ -209,7 +214,6 @@ class Fat16Test(unittest.TestCase):
                        capture_output=True)
         with open(extracted, 'rb') as f:
             self.assertIn(b'F00 DOS', f.read())
-
 
 class SystemTest(unittest.TestCase):
     def test_screen_putc_scroll_cursor_attr(self):

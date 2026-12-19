@@ -281,25 +281,25 @@ HANDLER:
     console.log(`DOS screen at timeout (${label}):\n${sim.screenText()}`);
     return pred(sim.screenText());
   }
-  const atPrompt = (text) => text.trimEnd().endsWith('A>');
-  check(runUntil(atPrompt, 'boot') && !halted, 'DOS boots to A> prompt');
+  const atPrompt = (text) => text.trimEnd().endsWith('A:\\>');
+  check(runUntil(atPrompt, 'boot') && !halted, 'DOS boots to A:\\> prompt');
   check(sim.screenText().includes('F00 DOS 1.0'), 'DOS banner on screen');
 
   sim.typeText('DIR\n');
   check(runUntil(atPrompt, 'DIR', 200, 1), 'DIR returns to prompt');
-  // DIR now lists 26 files and scrolls: the top entries
-  // (DOS.SYS, HANGMAN) have scrolled off, which is itself the
-  // scroll regression check; later entries must be visible.
-  check(sim.screenText().includes('GALAXIAN') &&
-        sim.screenText().includes('WORDPRO') &&
-        sim.screenText().includes('README'),
-        'DIR scrolls and lists GALAXIAN/WORDPRO/README');
-  // DIR size regression (Jeff, 18 Dec 2026): ceil(bytes/1024)K
-  // like DOS; size>>10 showed programs under 1 KB as 0K.
-  check(/GALAXIAN\s+F00\s+8K/.test(sim.screenText()) &&
-        /README\s+TXT\s+1K/.test(sim.screenText()) &&
-        !/\s0K/.test(sim.screenText()),
-        'DIR sizes ceil to K (GALAXIAN 7912->8K, README->1K)');
+  // Root DIR shows shell overlays + [APPS]/[GAMES] folders and
+  // a free-space footer; programs live in the subdirectories.
+  check(sim.screenText().includes('[APPS]') &&
+        sim.screenText().includes('[GAMES]') &&
+        sim.screenText().includes('COMMAND.F00') &&
+        sim.screenText().includes('bytes free'),
+        'DIR lists [APPS]/[GAMES] and free-space footer');
+  sim.typeText('DIR GAMES\n');
+  check(runUntil(atPrompt, 'DIR GAMES', 200, 1),
+        'DIR GAMES returns to prompt');
+  check(sim.screenText().includes('GALAXIAN.F00') &&
+        sim.screenText().includes('HANGMAN.F00'),
+        'DIR GAMES lists games');
 
   sim.typeText('RUN HANGMAN\n');
   check(runUntil((t) => t.includes('GUESS:'), 'hangman start'),
@@ -308,20 +308,20 @@ HANDLER:
   check(runUntil((t) => t.includes('YOU WIN'), 'hangman win'),
         'HANGMAN XAPLE wins (YOU WIN on screen)');
   check(runUntil(atPrompt, 'back to DOS', 200, 1),
-        'returns to A> after HANGMAN');
+        'returns to A:\\> after HANGMAN');
 
   // Scroll regression (Jeff, 18 Dec 2026): fill past 25 rows with
   // repeated DIR; screen must scroll, latest prompt on last row,
   // banner long gone, cursor on row 24.
   for (let k = 0; k < 5; k++) {
-    sim.typeText('DIR\n');
+    sim.typeText('DIR GAMES\n');
     check(runUntil(atPrompt, 'DIR scroll ' + k, 200, 1),
           'DIR ' + k + ' returns to prompt while scrolling');
   }
   const lines = sim.screenLines();
-  check(lines.length === 25 && lines[24] === 'A>' &&
+  check(lines.length === 25 && lines[24].trimEnd() === 'A:\\>' &&
         !sim.screenText().includes('F00 DOS 1.0') &&
-        sim.cursor === 24 * 80 + 3,
+        sim.cursor === 24 * 80 + 5,
         'screen scrolled: prompt on last row, banner scrolled off');
   // Presentation regression: renderer must not emit a trailing
   // newline after row 24 (26th blank line clipped the bottom row

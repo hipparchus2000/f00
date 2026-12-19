@@ -23,23 +23,31 @@ only to those MMIO registers, never to simulator internals.
 
 | Piece | Where | Size |
 |---|---|---|
-| DOS code | `0x0000`–`0x1C3F` | 6652 words (limit 0x1C40) |
-| DOS data/strings/vars/buffers/stack | `0x1C40`–`0x1FFF` | 839 words (limit 0x3C0) |
+| Resident DOS code | `0x0000`–`0x1D3F` | 7219 words (limit 0x1D40) |
+| Resident DOS data/strings/vars/buffers/stack | `0x1D40`–`0x1FFF` | 697 words (limit 0x2C0) |
 | Program code / data | `0x2000` / `0x3000` | per .F00 header |
-| Boot ROM (simulator, `boot.f00`) | `0x6000` | 1143 words |
+| Boot ROM (simulator, `boot.f00`) | `0x6000` | 1095 words |
 | Boot buffers/vars/stack (simulator) | `0x2000`–`0x24FF` | program area, clear of the DOS image |
-| Boot ROM (Tang, `boot_tang.f00`) | `0x2000`–`0x2476` | 1143 words, BSRAM init |
+| Boot ROM (Tang, `boot_tang.f00`) | `0x2000`–`0x2446` | 1095 words, BSRAM init |
 | Boot buffers/vars/stack (Tang) | `0x2800`–`0x2CFF` | clear of the DOS image and boot code |
 | Boot stub (Tang) | `0x0000` | 3 words: `LOADIMM R29,0x2000; JUMPABS R29` |
 
-DOS data holds the two 512-word sector buffers (`BUF` for data and
-directory sectors, `BUF` for FAT sectors, byte per word), the
-command line and name buffers, the software stack and the trap
-stack.  Buffers are reserved zero space in the assembly, not
-emitted words.
+Resident DOS data holds one packed 256-word sector buffer (`BUF`,
+shared with the FAT-sector cache), path/name buffers, the software
+stack and the trap stack.  Buffers are reserved zero space in the
+assembly, not emitted words.  The resident core is deliberately
+only the kernel: mount/FAT/sector I/O, path parsing, directory
+scan, program loading and the SYSCALL/service API.  The shell is
+`COMMAND.F00` (with `CMDIO.F00`, `CMDUTIL.F00` and `CMDBAT.F00`
+overlays), loaded from the root of `A:` (else `R:`) at boot and
+reloaded after every program exit, COMMAND.COM-style.  That split
+is what makes subdirectories/batch/history fit: a resident-only
+shell measured 7,873 code words before it was even complete,
+against the 7,488-word resident limit, and expanding into program
+space would break large apps.
 
 `DOS.SYS` on the SD image is the DOS memory image: code words from
-`0x0000` followed by data words at `0x1C40`, little-endian, gaps
+`0x0000` followed by data words at `0x1D40`, little-endian, gaps
 zero-filled (16 KiB for the full `0x0000`–`0x1FFF` span; a
 trailing-zero-trimmed file also works because the DOS zeroes its
 variable area at startup).  The boot ROM loads at most 16 KiB.
@@ -78,11 +86,15 @@ ROM runs at org `0x6000` with buffers at `0x2000` (`boot.f00`).
 
 ## DOS behaviour
 
-On entry the DOS clears the screen, prints a banner, mounts `A:`
-(the SD FAT16 volume; failure prints `DISK ERROR` but the prompt
-still appears), checks `R:` (the 4 MB PSRAM RAM disk) and
-auto-formats it if the BPB signature is absent or unparseable,
-then prompts `A> `.
+On entry the resident DOS clears the screen, prints a banner,
+mounts `A:` (the SD FAT16 volume) and `R:` (the 4 MB PSRAM RAM
+disk), initialises shell state in PSRAM bank 255 (cwd per drive,
+`PATH=\APPS;\GAMES`, history, batch state, software date/time),
+then loads `COMMAND.F00`.  On first load the shell formats `R:` if
+it does not mount, runs `A:\AUTOEXEC.BAT` if present, and prompts
+with drive and cwd, e.g. `A:\> ` or `A:\GAMES> `.  If no
+`COMMAND.F00` can be loaded the resident prints `NO COMMAND.F00`
+and halts.
 
 Output goes to the screen console (`0x7FF9`) mirrored to the UART
 (`0x7FFF`); LF is sent as CR+LF on both.  Input is raw PS/2 set-2
@@ -91,37 +103,52 @@ scancodes from `KB_DATA`, translated in the DOS with a UK layout
 ignored except keypad enter; shift-2 is `"`, shift-' is `@`, the
 `0x5D` key is `#/~`, the extra UK key is `\/|`, and shift-3 maps
 to `#` because ASCII has no pound sign).  UART RX is polled as a
-fallback whenever no scancode is queued.  The line editor echoes,
-supports backspace, and turns tab into space.  `CONSOLE` read is
-deliberately not used, so the keyboard has exactly one input path.
+fallback whenever no scancode is queued.  The shell line editor
+echoes, supports backspace, tab completion (command names at the
+start of the line, file names in the current directory after that)
+and up/down-arrow history (four lines, kept in bank-255 scratch so
+it survives programs).  `CONSOLE` read is deliberately not used,
+so the keyboard has exactly one input path.
 
 ## Commands
 
-Case-insensitive, 8.3 names, root directory only:
+Case-insensitive, 8.3 names, subdirectories with `\` or `/`
+separators, `.`/`..`, drive prefixes `A:`/`R:`.  Programs are in
+`APPS` and `GAMES` on the shipped disk; the default
+`PATH=\APPS;\GAMES` finds them by bare name.
 
 | Command | Meaning |
 |---|---|
 | `HELP` | list commands |
-| `DIR [A:\|R:]` | list root directory, name and size in KB rounded up (partial KB = 1K) |
-| `RUN name` or bare `name` | run a program; `.F00` default extension, `R:` prefix for the RAM disk |
-| `TYPE name` | stream a file to the console |
-| `DEL name` | delete a file, freeing its cluster chain in both FATs |
-| `COPY name` | copy `A:` file to `R:` (`.F00` default; a drive prefix reverses the direction); refuses to overwrite |
+| `DIR [path]` | paged listing; directories as `[APPS]`, exact byte sizes, file-count/byte footer and free space. `*`/`?` wildcards |
+| `CD path` / `CHDIR` | change directory; bare `CD` shows prompt path; `A:`/`R:` alone switch drive |
+| `MD path` / `MKDIR`, `RD path` / `RMDIR` | make/remove an empty directory |
+| `RUN name` or bare `name` | run `.F00` (default extension) or `.BAT`; searches cwd then `PATH` |
+| `TYPE name` | paged file display (ESC stops) |
+| `DEL name` / `ERASE` | delete file(s), wildcards allowed |
+| `COPY src [dst]` | copy file(s), wildcards allowed; no destination means other drive root; destination may be a directory; refuses overwrite |
 | `FORMAT R:` | reformat the RAM disk (A: is never formatted) |
-| `CLS` | clear screen (and send ANSI clear to the UART) |
-| `VER` | print version |
-| `QUIT` | print `BYE` and halt |
+| `PATH [dirs]` | show/set search path (`;`-separated) |
+| `FREE [drive]`, `MEM` | free bytes; memory summary |
+| `DATE [DD/MM/YYYY]`, `TIME [HH:MM:SS]` | software clock state (no RTC hardware, so it does not tick) |
+| `ECHO [ON/OFF/text]`, `REM`, `PAUSE` | batch/output helpers |
+| `CLS`, `VER`, `QUIT` | clear screen (ANSI clear to UART too), version, print `BYE` and halt |
 
-Errors print `NO FILE`, `DISK ERROR`, `BAD PROGRAM`, `BAD NAME`,
-`EXISTS` or `NO SPACE` and return to the prompt; a missing file
-never hangs the DOS.  Successful `DEL`/`COPY`/`FORMAT` are silent
-apart from the returning prompt.
+Batch files (`.BAT`, including `A:\AUTOEXEC.BAT` at boot) support
+`%1`–`%4`, `%%`, leading `@`, `ECHO ON/OFF`, `:label` + `GOTO`,
+`CALL` nesting (four levels), `SHIFT`, `REM` and `PAUSE`.  `%0`
+and `IF`/`FOR` are not implemented — deliberately not too fancy.
+
+Errors print `NO FILE`, `DISK ERROR`, `BAD NAME`, `EXISTS`,
+`NO SPACE` or `NOT EMPTY` and return to the prompt; a missing file
+never hangs the DOS.
 
 `R:` format parameters: 8192 sectors, 1 sector/cluster, 1 reserved
 sector, 2 FATs of 32 sectors, 512 root entries (32 sectors), data
 starting at sector 97.  The PSRAM window is banked by `0x7FF8`:
 sector `s` is bank `s>>6`, word offset `(s&63)*256` in
-`0x8000`–`0xBFFF`, bytes packed little-endian pairs.
+`0x8000`–`0xBFFF`, bytes packed little-endian pairs.  Shell state
+uses bank 255, clear of the RAM disk banks 0–63.
 
 ## Program contract (.F00 files)
 
@@ -136,11 +163,12 @@ address, sets `R0 = 0x7FF9` (console), `R28` to the DOS stack,
 jumps to the entry address.  The conventional layout is code
 `0x2000`, data `0x3000`.
 
-A program exits with `SYSCALL` and `R1 = 0`: the trap handler sees
-the softint bit (SR0 bit3), prints a newline and re-prompts.  Any
-other trap (illegal instruction) prints `TRAP ERROR` and
-re-prompts.  The handler resets `R0`, the UART pointer, the stack
-and the trap vector, so a program may clobber registers freely.
+A program exits with `SYSCALL` and `R1 = 0` (or `R1 = 0xF007`):
+the trap handler sees the softint bit (SR0 bit3), prints a newline
+and reloads `COMMAND.F00`.  Any other trap (illegal instruction)
+prints `TRAP ERROR` and reloads the shell.  The handler resets
+`R0`, the UART pointer, the stack and the trap vector, so a
+program may clobber registers freely.
 
 ### DOS API (SYSCALL services for programs)
 
@@ -150,7 +178,7 @@ instruction after the `SYSCALL`, with the result in `R1`.  All
 other registers except `R0` (console, restored) may be clobbered;
 `SR1`/`SR2` are reset for the next call.  Names and buffers are
 packed bytes (two per word, little-endian, zero-terminated names,
-`[A:|R:]NAME.EXT` 8.3, root directory only):
+paths with optional drive/directories, 8.3 components):
 
 | R1 | Service | Arguments | Result in R1 |
 |---|---|---|---|
@@ -160,7 +188,18 @@ packed bytes (two per word, little-endian, zero-terminated names,
 | `0xF004` | write file (create/truncate) | R2=name, R3=src, R4=length | 0 ok, `0xFFFF` on error |
 | `0xF005` | delete file | R2=name | 0 ok, `0xFFFF` on error |
 | `0xF006` | get command-line args | R2=dest, R3=max bytes | length copied (zero-terminated, text after the program name) |
-| `0xF007` | exit | — | (does not return) |
+| `0xF007` | exit | — | (does not return; shell reloads) |
+| `0xF008` | exec | R2=path, R3=args (packed) | jumps to program; returns `0xFFFF` only on failure |
+| `0xF009` | service | R2=parameter block (op, ptr1, ptr2, arg1, arg2, arg3, …) | op result, or `0xFFFF`/`0xFFFE`/`0xFFFD` |
+
+Service ops (`0xF009`, used by the shell overlays): 1 list
+(path/pattern, dest, max → count of 18-byte entries: name11, attr,
+size lo/hi, cluster lo/hi), 2 stat, 3 alloc cluster, 4 delete
+entry (any type), 5 cd, 6 getcwd, 7 create entry, 8 delete file,
+9 read-at-offset, 10 geometry, 11 write sector, 12 set drive,
+13 mount, 14 read sector, 15 set FAT entry, 16 free clusters, 17 halt.  App-VM programs call
+these through the `doscall(fn, r2, r3, r4)` builtin in
+`programs/gen_apps.py`.
 
 Keyboard translation (DOS `GETKEY`, used by the line editor and
 the API): UK layout, shift/caps, Ctrl+letter gives control codes
@@ -169,17 +208,18 @@ RX is the fallback when no scancode is queued.
 
 ## Filesystem
 
-FAT16 only, root directory only, 8.3 names (no long filenames;
-volume-label, directory and LFN entries are skipped).  Both drives'
+FAT16 with subdirectories, 8.3 names (no long filenames;
+volume-label and LFN entries are skipped).  Both drives'
 BPB parameters are kept in memory; switching drive reloads the
 current-parameter block.  Sector I/O is 32-bit LBA throughout:
 `A:` through the SD MMIO block (LBA registers, control command,
 poll busy/error, `DATA_PTR` reset, 512 `DATA_BYTE` transfers),
 `R:` through the banked PSRAM window.  File reading is a
 byte-stream over the cluster chain with FAT sectors cached in
-`BUF`; `COPY` moves sector-at-a-time, allocating destination
-clusters, linking the FAT and creating the directory entry, and
-frees the partial chain if it fails.  `DEL` marks the entry
+`BUF` (invalidated when a non-FAT sector is read into `BUF`).
+Directory scan reloads its sector per entry, so callers may use
+`BUF` between entries.  The shell implements `COPY`/`MD`/`RD`/
+`FORMAT`/`FREE` from the service primitives; `DEL` marks the entry
 `0xE5` and frees the chain.  Both FAT copies are updated on every
 FAT write.  Directory timestamps are written as zero.
 

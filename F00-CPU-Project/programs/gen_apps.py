@@ -49,7 +49,7 @@ BASE_OPS = len(OPS)      # opcodes below are appended, never moved
 OPS += [
     'GFX_MODE', 'GFX_CLEAR', 'GFX_PIXEL', 'GFX_RECT', 'GFX_BLIT',
     'GFX_MASK', 'GFX_SCROLL', 'GFX_PALETTE', 'GFX_FRAME',
-    'GFX_VSYNC',
+    'GFX_VSYNC', 'DOSCALL',
 ]
 OP = {name: i for i, name in enumerate(OPS)}
 
@@ -91,6 +91,8 @@ BUILTINS = {
     'gfx_palette': ('GFX_PALETTE', 2, False),
     'gfx_frame': ('GFX_FRAME', 0, True),
     'gfx_vsync': ('GFX_VSYNC', 0, False),
+    # Generic DOS SYSCALL (COMMAND shell): fn, R2, R3, R4 -> R1.
+    'doscall': ('DOSCALL', 4, True),
 }
 
 KEYS = {'KEY_UP': 256, 'KEY_DOWN': 257, 'KEY_RIGHT': 258,
@@ -118,6 +120,7 @@ class App:
         self.labels = {}
         self.label_seq = 0
         self.uses_gfx = False   # set by compile_app from the AST
+        self.uses_dos = False
 
     # -- data layout (word offsets in data segment) ----------------
     def layout(self):
@@ -136,8 +139,10 @@ class App:
         self.bc_off = off
         off += (len(self.code) + 1) // 2
         self.jmptab_off = off
-        # Non-graphics apps keep the original jump-table size.
-        off += len(OPS) if self.uses_gfx else BASE_OPS
+        # Apps keep the smallest jump table covering their opcodes:
+        # base, +gfx, or +gfx+doscall (COMMAND only).
+        off += len(OPS) if self.uses_dos else \
+            (len(OPS) - 1 if self.uses_gfx else BASE_OPS)
         self.vars_off = off
         off += 16
         self.buffers_off = off
@@ -616,6 +621,10 @@ def compile_app(app):
         isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
         and n.func.id.startswith('gfx_')
         for n in ast.walk(tree))
+    app.uses_dos = any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        and n.func.id == 'doscall'
+        for n in ast.walk(tree))
     for node in tree.body:
         if isinstance(node, ast.FunctionDef):
             app.functions[node.name] = node
@@ -650,6 +659,20 @@ def compile_app(app):
             raise CompileError(f'bad module statement {node!r}')
     if 'main' not in app.functions:
         raise CompileError('app needs main()')
+    # Dead-code elimination: keep only functions reachable from
+    # main (lets COMMAND overlays share one shell_common.py).
+    reachable = {'main'}
+    work = ['main']
+    while work:
+        node = app.functions[work.pop()]
+        for n in ast.walk(node):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) \
+                    and n.func.id in app.functions \
+                    and n.func.id not in reachable:
+                reachable.add(n.func.id)
+                work.append(n.func.id)
+    app.functions = {k: v for k, v in app.functions.items()
+                     if k in reachable}
     if len(app.globals) > 255:
         raise CompileError('too many globals')
     # First pass: locals counts (CALL needs callee nlocals).
@@ -1666,6 +1689,8 @@ def vm_runtime(app):
     a.label('H_PUTC')
     a.popv()
     a.emit('STORE R12,R0')
+    if app.uses_dos:
+        a.emit('STORE R12,R25')  # UART mirror (shell)
     a.dispatch()
     a.label('H_PUTS')
     a.popv('R10')
@@ -1697,6 +1722,8 @@ def vm_runtime(app):
     a.tst('R13')
     a.jz(done)
     a.emit('STORE R12,R0')
+    if app.uses_dos:
+        a.emit('STORE R12,R25')  # UART mirror (shell)
     a.dec('R13')
     a.jmp(loop)
     a.label(done)
@@ -1832,6 +1859,16 @@ def vm_runtime(app):
     a.dispatch()
     if app.uses_gfx:
         gfx_handlers(a)
+    if app.uses_dos:
+        a.label('H_DOSCALL')
+        a.popv('R4')
+        a.popv('R3')
+        a.popv('R2')
+        a.popv('R1')
+        a.call('API_CALL')
+        a.mov('R1', 'R12')
+        a.pushv()
+        a.dispatch()
     return a
 
 def vm_subroutines(a, app=None):
@@ -1999,6 +2036,8 @@ def vm_subroutines(a, app=None):
     a.tst('R12')
     a.jz('PUTS_DONE')
     a.emit('STORE R12,R0')
+    if app.uses_dos:
+        a.emit('STORE R12,R25')  # UART mirror (shell)
     a.inc('R11')
     a.jmp('PUTS_LOOP')
     a.label('PUTS_DONE')
@@ -2015,6 +2054,8 @@ def vm_subroutines(a, app=None):
     a.jnc('PUTSN_DONE')
     a.call('BFETCH')
     a.emit('STORE R12,R0')
+    if app.uses_dos:
+        a.emit('STORE R12,R25')  # UART mirror (shell)
     a.inc('R11')
     a.jmp('PUTSN_LOOP')
     a.label('PUTSN_DONE')
@@ -2045,10 +2086,14 @@ def vm_subroutines(a, app=None):
         a.li('R26', 48)
         a.emit('ADD R26,R13')
         a.emit('STORE R13,R0')
+        if app.uses_dos:
+            a.emit('STORE R13,R25')  # UART mirror (shell)
         a.label(f'PUTU_SKIP_{power}')
     a.li('R26', 48)
     a.emit('ADD R26,R10')
     a.emit('STORE R10,R0')
+    if app.uses_dos:
+        a.emit('STORE R10,R25')  # UART mirror (shell)
     a.ret()
 
     # PUTN_SUB: R12 signed decimal -> console.
@@ -2060,6 +2105,8 @@ def vm_subroutines(a, app=None):
     a.jz('PUTN_POS')
     a.li('R27', 45)
     a.emit('STORE R27,R0')
+    if app.uses_dos:
+        a.emit('STORE R27,R25')  # UART mirror (shell)
     a.li('R26', 0)
     a.emit('SUB R26,R12')
     a.label('PUTN_POS')
@@ -2085,6 +2132,8 @@ def vm_subroutines(a, app=None):
         a.emit('ADD R26,R12')
         a.label(f'PUTX_OUT_{shift}')
         a.emit('STORE R12,R0')
+        if app.uses_dos:
+            a.emit('STORE R12,R25')  # UART mirror (shell)
     a.ret()
 
     # READLINE_SUB: R10 buffer, R11 max -> R12 length.
@@ -2131,6 +2180,8 @@ def vm_subroutines(a, app=None):
     a.pop('R14')
     a.pop('R13')
     a.emit('STORE R12,R0')               # echo (R12 preserved)
+    if app.uses_dos:
+        a.emit('STORE R12,R25')  # UART mirror (shell)
     a.inc('R14')
     a.jmp('RL_LOOP')
     a.label('RL_BS')
@@ -2139,10 +2190,16 @@ def vm_subroutines(a, app=None):
     a.dec('R14')
     a.li('R12', 8)
     a.emit('STORE R12,R0')
+    if app.uses_dos:
+        a.emit('STORE R12,R25')  # UART mirror (shell)
     a.li('R12', 32)
     a.emit('STORE R12,R0')
+    if app.uses_dos:
+        a.emit('STORE R12,R25')  # UART mirror (shell)
     a.li('R12', 8)
     a.emit('STORE R12,R0')
+    if app.uses_dos:
+        a.emit('STORE R12,R25')  # UART mirror (shell)
     a.jmp('RL_LOOP')
     a.label('RL_DONE')
     a.mov('R13', 'R10')
@@ -2153,6 +2210,8 @@ def vm_subroutines(a, app=None):
     a.pop('R14')
     a.li('R12', 10)
     a.emit('STORE R12,R0')
+    if app.uses_dos:
+        a.emit('STORE R12,R25')  # UART mirror (shell)
     a.mov('R14', 'R12')
     a.pop('R30')
     a.ret()
@@ -2323,9 +2382,17 @@ def emit_source(app):
                     packed_words(s.encode('latin-1') + b'\0'))
     data_region(app.bc_off, 'BYTECODE',
                 packed_words(bytes(app.code)))
-    data_region(app.jmptab_off, 'JMPTAB',
-                [f'H_{op}' for op in
-                 (OPS if app.uses_gfx else OPS[:BASE_OPS])])
+    if app.uses_dos and not app.uses_gfx:
+        # DOSCALL sits after the gfx opcodes; pad those slots.
+        table = OPS[:BASE_OPS] + ['EXIT'] * (len(OPS) - BASE_OPS - 1) \
+            + ['DOSCALL']
+    elif app.uses_dos:
+        table = OPS
+    elif app.uses_gfx:
+        table = OPS[:-1]
+    else:
+        table = OPS[:BASE_OPS]
+    data_region(app.jmptab_off, 'JMPTAB', [f'H_{op}' for op in table])
     data_region(app.vars_off, 'VMVARS', [12345, 0])
     # Buffers/arrays/stacks live from here; zeroed at entry.
     data_region(app.buffers_off, 'BUFFERS_START', [0])
@@ -2347,6 +2414,16 @@ def build_app(name):
     here = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(here, 'src', name.lower() + '.py')) as f:
         source = f.read()
+    # '# include file.py' lines splice a shared source file in.
+    out = []
+    for ln in source.splitlines(True):
+        if ln.startswith('# include '):
+            inc = ln.split()[2]
+            with open(os.path.join(here, 'src', inc)) as f:
+                out.append(f.read())
+        else:
+            out.append(ln)
+    source = ''.join(out)
     app = App(name, APPS[name], source)
     compile_app(app)
     return app
@@ -2391,6 +2468,10 @@ register('PACMAN', 'colour maze chase')
 register('GRIDFIRE', 'colour grid shooter')
 register('KIP', 'Commander Kip bitmap platformer')
 register('JUNE', 'June of the Jungle bitmap platformer')
+register('COMMAND', 'DOS shell overlay')
+register('CMDIO', 'DOS shell DIR/TYPE/DEL/FREE overlay')
+register('CMDUTIL', 'DOS shell COPY/MD/RD/FORMAT overlay')
+register('CMDBAT', 'DOS shell batch overlay')
 
 if __name__ == '__main__':
     main()

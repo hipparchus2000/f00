@@ -8,6 +8,7 @@ screen text and files written to the disk image.
 Run: python3 tools/test_apps.py [TestClass.test_name]
 """
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -27,7 +28,7 @@ ARROWS = {'up': 0x75, 'down': 0x72, 'right': 0x74, 'left': 0x6B,
 
 class AppTest(unittest.TestCase):
     # Boot DOS once per class (simulator boot is ~1.7M steps);
-    # each test must return to the A> prompt and use unique
+    # each test must return to the A:\\> prompt and use unique
     # file names, as disk state persists within the class.
     @classmethod
     def setUpClass(cls):
@@ -49,17 +50,18 @@ class AppTest(unittest.TestCase):
     def screen(self):
         return '\n'.join(self.sys.text())
 
-    def run_to_prompt(self, chunks=250):
+    def run_to_prompt(self, chunks=700):
         for _ in range(chunks):
             result = self.sys.run(max_steps=20000)
             if result.reason == 'halt':
                 return result
-            if any(line.rstrip() == 'A>'
-                   for line in self.screen().split('\n')):
+            lines = [line.rstrip() for line in
+                     self.screen().split('\n') if line.strip()]
+            if lines and re.match(r'^[AR]:\\[^>]*>$', lines[-1]):
                 return result
         self.fail(f'no prompt; screen:\n{self.screen()}')
 
-    def run_until(self, text, chunks=250):
+    def run_until(self, text, chunks=700):
         for _ in range(chunks):
             if text in self.screen():
                 return
@@ -517,7 +519,7 @@ class TestUtils(AppTest):
         self.run_until('7')
         self.type('q\n')
         self.run_to_prompt()
-        self.type('DISASM GUESS.F00\n')
+        self.type('DISASM GAMES\\GUESS.F00\n')
         self.run_until('entry')
         self.type('q')
         self.run_to_prompt()

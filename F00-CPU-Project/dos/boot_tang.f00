@@ -87,8 +87,7 @@ BOOT_START:
         LOADIMM R29,B_SD_POLL
         JUMPABS R29
 RET_1:
-        LOADIMM R26,0
-        SUB R1,R26
+        OR R1,R1
         JUMPRIMMZ SKIP_2
         LOADIMM R29,BOOT_FAIL
         JUMPABS R29
@@ -105,8 +104,7 @@ SKIP_2:
         LOADIMM R29,B_SD_READ
         JUMPABS R29
 RET_4:
-        LOADIMM R26,0
-        SUB R1,R26
+        OR R1,R1
         JUMPRIMMZ SKIP_5
         LOADIMM R29,BOOT_FAIL
         JUMPABS R29
@@ -151,8 +149,7 @@ SKIP_14:
 RET_16:
         LOADIMM R26,B_SPC
         STORE R1,R26
-        LOADIMM R26,0
-        SUB R1,R26
+        OR R1,R1
         JUMPRIMMZ FAR_18
         JUMPRIMM SKIP_17
 FAR_18:
@@ -178,8 +175,7 @@ RET_19:
 RET_20:
         LOADIMM R26,B_T2
         STORE R1,R26
-        LOADIMM R26,0
-        SUB R1,R26
+        OR R1,R1
         JUMPRIMMZ FAR_22
         JUMPRIMM SKIP_21
 FAR_22:
@@ -204,8 +200,7 @@ RET_23:
 RET_24:
         LOADIMM R26,B_T3
         STORE R1,R26
-        LOADIMM R26,0
-        SUB R1,R26
+        OR R1,R1
         JUMPRIMMZ FAR_26
         JUMPRIMM SKIP_25
 FAR_26:
@@ -222,8 +217,7 @@ SKIP_25:
         LOADIMM R26,B_T2
         LOAD R26,R11
 BOOT_FATS:
-        LOADIMM R26,0
-        SUB R11,R26
+        OR R11,R11
         JUMPRIMMZ BOOT_ROOT_DONE
         LOADIMM R26,B_ROOT_LO
         LOAD R26,R10
@@ -279,8 +273,7 @@ BOOT_DATA_HI:
 BOOT_DIR_SECTOR:
         LOADIMM R26,B_LEFT
         LOAD R26,R10
-        LOADIMM R26,0
-        SUB R10,R26
+        OR R10,R10
         JUMPRIMMZ FAR_34
         JUMPRIMM SKIP_33
 FAR_34:
@@ -302,8 +295,7 @@ SKIP_33:
         LOADIMM R29,B_SD_READ
         JUMPABS R29
 RET_35:
-        LOADIMM R26,0
-        SUB R1,R26
+        OR R1,R1
         JUMPRIMMZ SKIP_36
         LOADIMM R29,BOOT_FAIL
         JUMPABS R29
@@ -323,14 +315,8 @@ SKIP_38:
         LOADIMM R29,B_BUF_BYTE
         JUMPABS R29
 RET_40:
-        LOADIMM R26,0
-        SUB R1,R26
-        JUMPRIMMZ FAR_42
-        JUMPRIMM SKIP_41
-FAR_42:
-        LOADIMM R29,BOOT_FAIL
-        JUMPABS R29
-SKIP_41:
+        OR R1,R1
+        JUMPRIMMZ BOOT_FAIL
         LOADIMM R26,229
         SUB R1,R26
         JUMPRIMMZ BOOT_DIR_NEXT_ENTRY
@@ -441,8 +427,7 @@ SKIP_67:
         LOADIMM R27,8
         ADD R27,R10
         LOADIMM R30,RET_69        ; call B_BUF_BYTE
-        LOADIMM R29,B_BUF_BYTE
-        JUMPABS R29
+        JUMPRIMM B_BUF_BYTE
 RET_69:
         LOADIMM R26,83
         SUB R1,R26
@@ -504,15 +489,13 @@ RET_80:
         STORE R1,R26
         LOADIMM R26,B_REM_HI
         STORE R1,R26
-        LOADIMM R26,0
-        SUB R1,R26
+        OR R1,R1
         JUMPRIMMZ SKIP_81
         JUMPRIMM BOOT_FAIL
 SKIP_81:
         LOADIMM R26,B_SIZE_LO
         LOAD R26,R10
-        LOADIMM R26,0
-        SUB R10,R26
+        OR R10,R10
         JUMPRIMMZ BOOT_FAIL
         LOADIMM R26,16385
         SUB R10,R26
@@ -532,8 +515,7 @@ BOOT_LOAD_SECTOR:
         LOADIMM R26,B_REM_HI
         LOAD R26,R11
         OR R11,R10
-        LOADIMM R26,0
-        SUB R10,R26
+        OR R10,R10
         JUMPRIMMZ BOOT_GO
         LOADIMM R26,B_SIC
         LOAD R26,R10
@@ -547,8 +529,7 @@ BOOT_LOAD_SECTOR:
         LOADIMM R30,RET_91        ; call B_NEXT_CLUSTER
         JUMPRIMM B_NEXT_CLUSTER
 RET_91:
-        LOADIMM R26,0
-        SUB R2,R26
+        OR R2,R2
         JUMPRIMMZ SKIP_92
         JUMPRIMM BOOT_FAIL
 SKIP_92:
@@ -595,8 +576,7 @@ BOOT_LOAD_HI:
         LOADIMM R30,RET_103       ; call B_SD_READ
         JUMPRIMM B_SD_READ
 RET_103:
-        LOADIMM R26,0
-        SUB R1,R26
+        OR R1,R1
         JUMPRIMMZ SKIP_104
         JUMPRIMM BOOT_FAIL
 SKIP_104:
@@ -618,8 +598,7 @@ SKIP_106:
         LOADIMM R26,B_REM_HI
         LOAD R26,R11
         OR R11,R10
-        LOADIMM R26,0
-        SUB R10,R26
+        OR R10,R10
         JUMPRIMMZ BOOT_GO
         LOADIMM R11,BBUF
         ADD R20,R11
@@ -650,8 +629,7 @@ SKIP_106:
         LOADIMM R26,B_REM_HI
         LOAD R26,R11
         OR R11,R10
-        LOADIMM R26,0
-        SUB R10,R26
+        OR R10,R10
         JUMPRIMMZ BOOT_COPY
         LOADIMM R26,B_REM_LO
         LOAD R26,R10
@@ -676,8 +654,7 @@ BOOT_REM_OK_112:
         LOADIMM R26,B_REM_HI
         LOAD R26,R11
         OR R11,R10
-        LOADIMM R26,0
-        SUB R10,R26
+        OR R10,R10
         JUMPRIMMZ BOOT_COPY
         LOADIMM R26,B_REM_LO
         LOAD R26,R10
@@ -791,8 +768,7 @@ B_POLL_LOOP:
         MOVE R11,R12
         LOADIMM R26,2
         AND R26,R12
-        LOADIMM R26,0
-        SUB R12,R26
+        OR R12,R12
         JUMPRIMMZ B_POLL_DONE
         LOADIMM R27,1
         SUB R10,R27
@@ -805,8 +781,7 @@ SKIP_133:
 B_POLL_DONE:
         LOADIMM R26,4
         AND R26,R11
-        LOADIMM R26,0
-        SUB R11,R26
+        OR R11,R11
         JUMPRIMMZ B_POLL_OK
         LOADIMM R1,1
         JUMPABS R30               ; return
@@ -833,8 +808,7 @@ B_SD_READ:
         LOADIMM R30,RET_137       ; call B_SD_POLL
         JUMPRIMM B_SD_POLL
 RET_137:
-        LOADIMM R26,0
-        SUB R1,R26
+        OR R1,R1
         JUMPRIMMZ SKIP_138
         JUMPRIMM B_SDR_DONE
 SKIP_138:
@@ -984,8 +958,7 @@ RET_150:
         SUB R28,R27
         MOVE R27,R28
         LOAD R28,R10              ; pop R10
-        LOADIMM R26,0
-        SUB R1,R26
+        OR R1,R1
         JUMPRIMMZ SKIP_151
         JUMPRIMM B_NC_ERR
 SKIP_151:

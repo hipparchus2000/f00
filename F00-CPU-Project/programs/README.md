@@ -35,7 +35,14 @@ checked-in `programs/<name>.f00` assembly sources.  Regenerate
 with `python3 programs/gen_apps.py`.  They run under DOS (file
 and keyboard services via the DOS SYSCALL API, see
 `dos/README.md`) and are tested end-to-end in
-`tools/test_apps.py`.
+`tools/test_apps.py`.  On the DOS disk they live in `APPS`/`GAMES`
+(found by bare name through `PATH`); `command.f00`, `cmdio.f00`,
+`cmdutil.f00` and `cmdbat.f00` in the root are the DOS shell
+overlays (sources `src/command.py`, `src/cmdio.py`,
+`src/cmdutil.py`, `src/cmdbat.py`, shared `src/shell_common.py`,
+using the `doscall()` builtin for EXEC/SERVICE).  The compiler
+keeps only functions reachable from `main`, so overlays can share
+one common source; `# include file.py` splices shared source in.
 
 | program | what it does |
 |---|---|

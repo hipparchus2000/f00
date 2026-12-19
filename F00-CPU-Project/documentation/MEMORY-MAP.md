@@ -42,6 +42,15 @@ labelled chosen. Nothing here invents pin numbers.
 | `0x8000`–`0xBFFF` | PSRAM bank window (16K words per bank; DOS RAM disk) |
 | `0xC000`–`0xFFFF` | Expansion / framebuffer window (stretch) |
 
+**Wrap aliasing on the Tang build:** the physical RAM is 16K
+words, so addresses outside the MMIO block and the PSRAM window
+wrap modulo 16K — `0x4000`–`0x7FCF` and `0xC000`–`0xFFFF` alias
+onto `0x0000`–`0x3FFF`. The two "Expansion" rows above are
+logical/stretch space, not physical memory on this board;
+writing there corrupts the DOS/program area. The only real
+expansion memory is the banked PSRAM through the
+`0x8000`–`0xBFFF` window.
+
 MMIO stores are suppressed from RAM. The monitor contract: entry
 `0x2000` with R0 = `0x7FFF`, return by jumping to `0x0010`, do not
 write below `0x2000` except the UART.
@@ -76,7 +85,7 @@ write below `0x2000` except the UART.
 1. FPGA configures from embedded/SPI flash; BSRAM init contents
    (`f00_boot_init.vhd`, generated from `dos/boot_tang.f00`) put
    a stub at `0x0000` that jumps to the boot ROM at `0x2000`
-   (variables at `0x2C00`). In the simulator the equivalent boot
+   (buffers/vars/stack at `0x2800`). In the simulator the equivalent boot
    ROM (`dos/boot.f00`) sits at `0x6000`.
 2. Boot ROM initialises the SD card over SPI (CMD0/CMD8/ACMD41).
    It expects a plain FAT16 volume at sector 0 — **no partition

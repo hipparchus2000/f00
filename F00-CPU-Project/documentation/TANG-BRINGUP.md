@@ -45,8 +45,9 @@ sequence).
 Either follow "Building with Gowin IDE" in
 `vhdl-implementation/tang/README.md` by hand, or use the scripted
 project creation in `vhdl-implementation/tang/build_gowin.tcl`
-(run with `gw_sh build_gowin.tcl` from that directory; it creates
-the project, adds the sources and constraints, sets the top
+(from the clone root:
+`cd F00-CPU-Project/vhdl-implementation/tang && gw_sh build_gowin.tcl`;
+it creates the project, adds the sources and constraints, sets the top
 entity and runs synthesis + P&R). The script is UNVERIFIED
 against a real Gowin install — if a command differs in your IDE
 version, the manual steps in the README are the fallback, and
@@ -87,8 +88,15 @@ Then check the reports before programming anything:
 - [ ] Pin report: every `.cst` pin assigned as intended; PSRAM
       ports **not** assigned to GPIO (that means the wrong PSRAM
       architecture was built); HDMI pairs P/N correct (clock
-      69/68, blue 71/70, green 73/72, red 75/74); button/LED
-      1.8 V bank accepted. If P&R reports PR2017 (dual-purpose
+      69/68, blue 71/70, green 73/72, red 75/74) — all **8**
+      TMDS pins present, not just the 4 P pins (the ELVDS_OBUF
+      `OB` outputs go to internal signals; whether the `.cst`
+      pair syntax alone routes the N side is UNVERIFIED until
+      this report shows it); button/LED 1.8 V bank accepted;
+      `.cst` electrical choices accepted as-is (TMDS pairs
+      `IO_TYPE=LVCMOS33` although ELVDS-driven — Gowin may want
+      a differential IO type — and `PULL_MODE=UP` on the driven
+      CLK27 input). If P&R reports PR2017 (dual-purpose
       pin — reset is pin 4, also JTAG_SEL), enable the needed
       options under Project → Configuration → Place & Route →
       Dual-Purpose Pin.
@@ -96,8 +104,12 @@ Then check the reports before programming anything:
       FCLK, 81/40.5 MHz PSRAM domains; the gated CPU clock path
       (PSRAM wait states) analysed or explicitly constrained;
       PSRAM clock-domain-crossing paths false-pathed as designed.
-      `f00_tang.sdc` is a starting point (board clock only);
-      reconcile generated-clock names with the PLL wrappers.
+      `f00_tang.sdc` is a starting point (board clock only —
+      no generated-clock, clock-group or false-path constraints
+      yet), so expect SDC work before the first timing numbers
+      mean anything; the fabric-gated CPU clock in particular
+      may be treated as an unconstrained derived clock.
+      Reconcile generated-clock names with the PLL wrappers.
 - [ ] Resource use in the expected ballpark (estimate, not a
       promise: roughly 3.5k–5.5k of 8,640 LUT4, ~312 Kbit of
       468 Kbit BSRAM before the bitmap framebuffer's ~143 Kbit —
@@ -111,9 +123,12 @@ The boot ROM reads a plain FAT16 volume starting at sector 0 —
 has an MBR at sector 0, the BPB check fails, and you get
 `NO DOS`. So the card is written as a raw image:
 
+From the clone root (the paths below are relative to it):
+
 ```
 python3 F00-CPU-Project/tools/f00fs.py bootimage f00-dos.img
 python3 F00-CPU-Project/tools/f00fs.py ls f00-dos.img
+python3 F00-CPU-Project/tools/f00fs.py info f00-dos.img
 ```
 
 `bootimage` makes the FAT16 volume with `DOS.SYS` first in the
@@ -140,15 +155,24 @@ is what you want while iterating), with no TF card inserted.
 Either the Gowin Programmer over the BL702 USB-C, or
 openFPGALoader:
 
+From `F00-CPU-Project/vhdl-implementation/tang/`:
+
 ```
-openFPGALoader -b tangnano9k impl/pnr/f00_tang_top.fs   # SRAM
+./program.sh sram    # SRAM; ./program.sh flash only at stage 6
+# equivalent by hand:
+openFPGALoader -b tangnano9k gowin-build/impl/pnr/f00_tang_top.fs
 # later, once it works:  add -f to write embedded flash
 ```
 
-(`vhdl-implementation/tang/program.sh` wraps this with the
-SRAM/flash choice made explicit. UNVERIFIED until run against a
-real board; check `openFPGALoader --list-boards | grep tang`
-if the board name differs in your version.)
+(`program.sh` wraps this with the SRAM/flash choice made
+explicit, and its default bitstream path is the one above.
+UNVERIFIED until run against a real board — including whether
+`create_project -name f00_tang -dir gowin-build` puts `impl/`
+directly under `gowin-build/` or under `gowin-build/f00_tang/`;
+record the real `.fs` path at first build and fix the
+`program.sh` default if it differs. Check
+`openFPGALoader --list-boards | grep tang` if the board name
+differs in your version.)
 
 Expected, in order:
 
@@ -211,7 +235,7 @@ Then, in order:
 
 | Symptom | Likely layer | First check |
 |---|---|---|
-| No heartbeat LED | Clock/reset/PLL | Bitstream configured? PLL lock reaching reset release? Pin 52 clock, pin 4 reset |
+| No heartbeat LED | Clock/reset/PLL | Bitstream configured? PLL lock reaching reset release? Pin 52 clock, pin 4 reset. Note the rPLLs' reset is tied off (`RESET_N => '1'` in the board top), so a PLL that never locks from power-on is never reset by the button — power-cycle and suspect lock first |
 | Heartbeat, no UART, no HDMI | CPU/boot ROM | BSRAM init present in synthesis report? Top generics are the board configuration (Gowin primitives + PSRAM IP), not simulation models |
 | UART `NO DOS`, HDMI blank | Video sink/serialiser | Sink accepts 720×480@59.94? OSER10 phase, ELVDS polarity, pair pins |
 | HDMI `NO DOS`, UART blank | UART path | BL702 port, 115200 8N1, pins 17/18 |
@@ -229,7 +253,8 @@ Then, in order:
       through the window before trusting the RAM disk with
       anything that matters.
 - [ ] Record what the reports actually said (LUT/BSRAM, timing
-      margins, any `.cst`/SDC changes) back into
+      margins, the real `.fs` output path, any `.cst`/SDC
+      changes) back into
       `vhdl-implementation/tang/README.md`, replacing the
       estimates, and strike the UNVERIFIED marks that the board
       has now verified — and only those.

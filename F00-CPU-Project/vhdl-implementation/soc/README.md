@@ -1,5 +1,14 @@
 # f00 SoC: SPI, SD card, UART and unified-RAM system
 
+> **Board build? Read `../tang/README.md` first** (and
+> `documentation/TANG-BRINGUP.md`). This directory is the
+> pre-Tang portable SoC (`f00_soc`); the Tang board top extends
+> it with HDMI console/bitmap, PS/2 keyboard, AY sound and the
+> banked PSRAM window, and its LED meanings differ from the
+> ones below. Statements here like "PSRAM not implemented" and
+> "no pin assignments" are about `f00_soc` itself, not the
+> board build.
+
 Storage, serial and system-integration VHDL for the f00 CPU,
 targeting the **Tang Nano 9K** (Gowin GW1NR-9: 8,640 LUT4,
 468 Kbit BSRAM, 64 Mbit / 8 MB PSRAM, 32 Mbit SPI flash, TF card
@@ -217,9 +226,9 @@ board wrapper must check against the Tang Nano 9K schematic:
 GHDL 4.1.0, `--std=08`. From `vhdl-implementation/`:
 
 ```sh
-GHDL=~/workspace/tools/ghdl/root/usr/bin/ghdl   # or ghdl on PATH
+GHDL=ghdl   # or GHDL=/path/to/ghdl
+V=$PWD      # vhdl-implementation/, before changing directory
 mkdir -p /tmp/f00soc && cd /tmp/f00soc
-V=~/workspace/your_files/f00-vhdl-verify/repo/F00-CPU-Project/vhdl-implementation
 $GHDL -a --std=08 $V/ism.vhd $V/f00_alu.vhd $V/f00_regfile.vhd \
   $V/f00_mmu.vhd $V/f00_bram.vhd $V/f00_cpu.vhd $V/f00_cpu_top.vhd \
   $V/soc/f00_spi_master.vhd $V/soc/f00_uart.vhd $V/soc/f00_sd_card.vhd \

@@ -60,7 +60,7 @@ FAT16_MAX_CLUSTERS = 65524
 ENTRY_ADDR = 0x2000
 DATA_ADDR = 0x3000
 PROGRAMS = ('hangman', 'guess', 'wumpus', 'quiz', 'banner', 'monitor',
-            'edit', 'vi', 'calc', 'wordpro', 'basic', 'forth', 'advent', 'trek', 'robots', 'snake', 'blocks', 'hex', 'grep', 'sort', 'wc', 'term',
+            'edit', 'vi', 'calc', 'wordpro', 'basic', 'forth', 'eliza', 'advent', 'trek', 'robots', 'snake', 'blocks', 'hex', 'grep', 'sort', 'wc', 'term',
             'cal', 'rpn', 'disasm', 'music', 'galaxian', 'pacman',
             'gridfire', 'kip', 'june')
 
@@ -485,7 +485,7 @@ README_TXT = (
     'Run a program by typing its name, e.g. EDIT NOTE.TXT\r\n'
     'Editors: EDIT (nano-like) VI WORDPRO CALC (spreadsheet)\r\n'
     'Languages: BASIC FORTH\r\n'
-    'Games: HANGMAN GUESS WUMPUS QUIZ ADVENT TREK ROBOTS\r\n'
+    'Games: HANGMAN GUESS WUMPUS QUIZ ADVENT TREK ROBOTS ELIZA\r\n'
     '       SNAKE BLOCKS BANNER GALAXIAN PACMAN GRIDFIRE\r\n'
     'Bitmap: KIP (Commander Kip) JUNE (June of the Jungle)\r\n'
     'Sound: MUSIC (AY 3-channel demo, HDMI/WebAudio)\r\n'

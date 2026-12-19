@@ -45,6 +45,7 @@ and keyboard services via the DOS SYSCALL API, see
 | `wordpro.f00` | WordPro-lite: word wrap, margins, bold/underline, print to file |
 | `basic.f00` | BASIC interpreter: line numbers, FOR/NEXT, GOSUB, LOAD/SAVE |
 | `forth.f00` | Forth: stack words, definitions, DO/LOOP, VARIABLE |
+| `eliza.f00` | ELIZA: DOCTOR-style conversation, keyword pattern-matching with pronoun reflection; QUIT to leave |
 | `advent.f00` | Colossal Cave style adventure: lamp, key, gold, dragon |
 | `trek.f00` | Star Trek: Klingons, phasers, torpedoes, starbases |
 | `robots.f00` | bsdgames robots: scrap heaps, teleport, levels |

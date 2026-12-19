@@ -19,6 +19,7 @@ src = 0
 sp = 0
 running = 0
 err = 0
+jumped = 0
 
 
 def is_digit(ch):
@@ -65,6 +66,9 @@ def parse_int():
 
 
 def expr():
+    # Without global pc, pc was a fresh local (0) in the VM
+    # and + / - were never seen: PRINT 5+1 printed 5.
+    global pc
     v = term()
     while True:
         skip_spaces()
@@ -200,7 +204,7 @@ def find_line(num):
 
 
 def goto_line(num):
-    global pc, err, running
+    global pc, err, running, jumped
     at = find_line(num)
     if at < 0:
         puts("?NO LINE ")
@@ -212,6 +216,7 @@ def goto_line(num):
     pc = at
     while is_digit(src[pc]):
         pc = pc + 1
+    jumped = 1
 
 
 def skip_to_eol():
@@ -221,7 +226,7 @@ def skip_to_eol():
 
 
 def statement():
-    global pc, sp, running, err
+    global pc, sp, running, err, jumped
     skip_spaces()
     if src[pc] == 0 or src[pc] == 10 or src[pc] == 58:
         return
@@ -263,6 +268,7 @@ def statement():
         if sp > 0:
             sp = sp - 1
             pc = stack_pc[sp]
+            jumped = 1
         else:
             err = 1
             running = 0
@@ -300,6 +306,7 @@ def statement():
             vars_[var] = vars_[var] + stack_step[frame]
             if (stack_step[frame] > 0 and vars_[var] <= stack_lim[frame]) or (stack_step[frame] < 0 and vars_[var] >= stack_lim[frame]):
                 pc = stack_pc[frame]
+                jumped = 1
             else:
                 sp = frame
         return
@@ -385,7 +392,7 @@ def do_print():
 
 
 def do_input():
-    global pc
+    global pc, src
     skip_spaces()
     if src[pc] == 34:
         pc = pc + 1
@@ -412,7 +419,7 @@ def do_input():
 
 
 def run_program():
-    global pc, src, sp, running, err
+    global pc, src, sp, running, err, jumped
     src = prog
     pc = 0
     sp = 0
@@ -422,7 +429,15 @@ def run_program():
         while is_digit(src[pc]):
             pc = pc + 1
         while running and src[pc] != 10 and src[pc] != 0:
+            jumped = 0
             statement()
+            if jumped:
+                # GOTO/GOSUB/RETURN/NEXT moved pc to the target;
+                # execute there instead of treating the target
+                # line as leftover syntax on the current line
+                # (which skipped it: 10 PRINT "hello" /
+                # 20 GOTO 10 printed once, then spun).
+                continue
             skip_spaces()
             if src[pc] == 58:
                 pc = pc + 1

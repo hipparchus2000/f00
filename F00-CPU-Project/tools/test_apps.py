@@ -229,6 +229,44 @@ class TestWordPro(AppTest):
 
 
 class TestBasic(AppTest):
+    def test_goto_gosub_loop(self):
+        # Regression: 10 PRINT "hello" / 20 GOTO 10 printed
+        # once, then spun - the run loop treated the GOTO
+        # target line as leftover syntax and skipped it.
+        # Bounded version: loop three times, GOSUB, GOTO over
+        # the subroutine, and check each line ran once per pass.
+        def count(word):
+            return sum(1 for line in self.screen().split('\n')
+                       if line.strip() == word)
+        before = count('hello')
+        self.type('BASIC\n')
+        self.run_until('READY')
+        # Pace the typing: the PS/2 queue drops scancodes if
+        # too many lines are typed ahead of the interpreter.
+        for line in ('10 A=A+1', '20 PRINT "hello"',
+                     '30 IF A<3 THEN 10', '40 GOSUB 60',
+                     '50 GOTO 80', '60 PRINT "sub"',
+                     '70 RETURN', '80 PRINT "done"'):
+            self.type(line + '\n')
+            self.run_until(line)
+        self.type('RUN\n')
+        self.run_until('\ndone\n')
+        self.assertEqual(count('hello'), before + 3)
+        self.assertEqual(count('sub'), 1)
+        # Also covers two missing-global bugs found with it:
+        # expr() had no "global pc" (PRINT 5+1 printed 5) and
+        # do_input() had no "global src" (INPUT parsed the
+        # program text instead of the typed line).
+        for line in ('NEW', '10 INPUT A', '20 PRINT A+1'):
+            self.type(line + '\n')
+            self.run_until(line)
+        self.type('RUN\n')
+        self.run_until('?')
+        self.type('41\n')
+        self.run_until('\n42\n')
+        self.type('BYE\n')
+        self.run_to_prompt()
+
     def test_program_run_save(self):
         self.type('BASIC\n')
         self.run_until('READY')
@@ -258,6 +296,38 @@ class TestForth(AppTest):
         self.type('BYE\n')
         self.run_to_prompt()
 
+
+
+class TestEliza(AppTest):
+    def test_doctor_conversation(self):
+        # Keyword priority (mother over my), "*" capture with
+        # pronoun reflection (my/me -> your/you), rotating
+        # fallbacks, and the one-slot memory recall.
+        self.type('ELIZA\n')
+        self.run_until('How are you feeling today?')
+        for line, reply in [
+                ('I feel sad about work',
+                 'How long have you felt sad about work?'),
+                ('My mother worries me',
+                 'Who else in your family comes to mind?'),
+                ('I want my dog to like me',
+                 'What would it mean to you if you got '
+                 'your dog to like you?'),
+                ('You are not listening to me',
+                 'Does it please you to believe I am '
+                 'not listening to you?'),
+                ('I remember my childhood home',
+                 'Do you often think of your childhood home?'),
+                ('xyzzy plugh', 'Please go on.'),
+                ('flibberty gibbet',
+                 'I see. And what does that suggest to you?'),
+                ('wibble wobble',
+                 'Earlier you mentioned your childhood home.')]:
+            self.type(line + '\n')
+            self.run_until(reply)
+        self.type('quit\n')
+        self.run_until('Goodbye. It was nice talking with you.')
+        self.run_to_prompt()
 
 
 class TestAdvent(AppTest):

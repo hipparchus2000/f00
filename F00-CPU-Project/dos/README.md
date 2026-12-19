@@ -23,8 +23,8 @@ only to those MMIO registers, never to simulator internals.
 
 | Piece | Where | Size |
 |---|---|---|
-| DOS code | `0x0000`–`0x196F` | 6500 words (limit 0x1970) |
-| DOS data/strings/vars/buffers/stack | `0x1970`–`0x1FFF` | 1673 words (limit 0x690) |
+| DOS code | `0x0000`–`0x1C3F` | 6652 words (limit 0x1C40) |
+| DOS data/strings/vars/buffers/stack | `0x1C40`–`0x1FFF` | 839 words (limit 0x3C0) |
 | Program code / data | `0x2000` / `0x3000` | per .F00 header |
 | Boot ROM (simulator, `boot.f00`) | `0x6000` | 1143 words |
 | Boot buffers/vars/stack (simulator) | `0x2000`–`0x24FF` | program area, clear of the DOS image |
@@ -33,13 +33,13 @@ only to those MMIO registers, never to simulator internals.
 | Boot stub (Tang) | `0x0000` | 3 words: `LOADIMM R29,0x2000; JUMPABS R29` |
 
 DOS data holds the two 512-word sector buffers (`BUF` for data and
-directory sectors, `BUF2` for FAT sectors, byte per word), the
+directory sectors, `BUF` for FAT sectors, byte per word), the
 command line and name buffers, the software stack and the trap
 stack.  Buffers are reserved zero space in the assembly, not
 emitted words.
 
 `DOS.SYS` on the SD image is the DOS memory image: code words from
-`0x0000` followed by data words at `0x1970`, little-endian, gaps
+`0x0000` followed by data words at `0x1C40`, little-endian, gaps
 zero-filled (16 KiB for the full `0x0000`–`0x1FFF` span; a
 trailing-zero-trimmed file also works because the DOS zeroes its
 variable area at startup).  The boot ROM loads at most 16 KiB.
@@ -177,7 +177,7 @@ current-parameter block.  Sector I/O is 32-bit LBA throughout:
 poll busy/error, `DATA_PTR` reset, 512 `DATA_BYTE` transfers),
 `R:` through the banked PSRAM window.  File reading is a
 byte-stream over the cluster chain with FAT sectors cached in
-`BUF2`; `COPY` moves sector-at-a-time, allocating destination
+`BUF`; `COPY` moves sector-at-a-time, allocating destination
 clusters, linking the FAT and creating the directory entry, and
 frees the partial chain if it fails.  `DEL` marks the entry
 `0xE5` and frees the chain.  Both FAT copies are updated on every

@@ -52,7 +52,7 @@ Words are little-endian byte pairs. The RAM disk lives here.
 | Range | Use |
 |---|---|
 | `0x0000`–`0x196F` | DOS code |
-| `0x1970`–`0x1FFF` | DOS data, strings, sector buffers, stack |
+| `0x1C40`–`0x1FFF` | DOS data, strings, sector buffers, stack |
 | `0x2000`–`0x2FFF` | loaded program code |
 | `0x3000`–`0x3FFF` | loaded program data |
 | `0x6000` | boot ROM (simulator placement; BSRAM init on hardware) |

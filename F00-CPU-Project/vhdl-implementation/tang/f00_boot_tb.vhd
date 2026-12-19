@@ -28,9 +28,12 @@ entity f00_sd_image_model is
 end entity f00_sd_image_model;
 
 architecture behavioral of f00_sd_image_model is
-    -- writable store for LBAs 0..703 (image highest LBA 675
-    -- with the full program library incl. KIP/JUNE)
-    type store_t is array (0 to 703) of f00_sector_t;
+    -- writable store for LBAs 0..1023 (image highest LBA 774
+    -- at 19 Dec 2026 with the full program library; headroom
+    -- so DOS/library growth does not break this bound again --
+    -- if the generated package reports a highest LBA >= 1024,
+    -- raise this)
+    type store_t is array (0 to 1023) of f00_sector_t;
     function init_store(mode_v : natural) return store_t is
         variable s : store_t := (others => (others => x"00"));
     begin
@@ -307,6 +310,12 @@ begin
                      CLK_HZ => 1_000_000, BAUD => 100_000,
                      SD_INIT_DIV => 2, SD_RUN_DIV => 1,
                      BOOT_ENABLE => true,
+                     -- full 8 MB behavioural PSRAM: the DOS
+                     -- formats the R: RAM disk and keeps shell
+                     -- state in bank 255 before the prompt, which
+                     -- the small aliased model cannot represent
+                     -- (boot hung before the prompt, 19 Dec 2026)
+                     PSRAM_BEHAV_WORDS => 4194304,
                      PSRAM_GOWIN_IP => false, VIDEO_ENABLE => false)
         port map (CLK => clk, RESET_N => reset_n,
                   INTERRUPT => '0', INT_ACK => open,
@@ -417,12 +426,27 @@ begin
             wait for 200 ns;
         end procedure;
 
+        -- Type slowly, waiting for each character's echo: the
+        -- UART RX holds one byte (no FIFO) and the shell's
+        -- app-VM line editor takes far longer than the old
+        -- 2000-cycle gap to consume a character, so fast typing
+        -- overran RX, lost the CR, and hung the test at DIR
+        -- (19 Dec 2026). Echo is putc mirrored to UART.
         procedure uart_send_str(s : string) is
+            variable before : natural;
+            variable waited : natural;
         begin
             for j in s'range loop
+                before := uart_n;
                 uart_send(std_logic_vector(to_unsigned(
                     character'pos(s(j)), 8)));
-                tick(2000);
+                waited := 0;
+                while uart_n = before and waited < 5_000_000 loop
+                    tick(1000);
+                    waited := waited + 1000;
+                end loop;
+                check(uart_n > before,
+                      "echo for typed char " & s(j));
             end loop;
         end procedure;
     begin
@@ -441,7 +465,10 @@ begin
         -- Phase 3: good card -> DOS.SYS loads, banner, prompt
         reboot(0);
         wait_contains("F00 DOS 1.0", 60_000_000, "banner");
-        wait_contains("A:\> ", 60_000_000, "prompt");
+        -- prompt measured 48.0M cycles after banner 19 Dec 2026
+        -- (shell overlay load + R: format in the app VM; ~1.8 s
+        -- at 27 MHz on hardware, far slower under GHDL)
+        wait_contains("A:\> ", 90_000_000, "prompt");
         check(not contains(uart_buf, uart_base, uart_n, "NO DOS"),
               "good card printed NO DOS");
         check(not contains(uart_buf, uart_base, uart_n,
@@ -453,12 +480,17 @@ begin
         -- DIR over UART RX fallback lists folders; DIR GAMES lists programs
         -- (names print space-padded, no dot: "DOS     SYS")
         uart_base <= uart_n;
-        tick(2);
+        -- let the line editor reach its first getkey poll before
+        -- typing into the one-byte UART RX holding register
+        tick(2_000_000);
         uart_send_str("DIR GAMES");
         uart_send(x"0D");
         wait_contains("HANGMAN", 60_000_000, "DIR GAMES lists HANGMAN");
-        wait_contains("bytes free", 5_000_000, "DIR free-space footer");
-        wait_contains("A:\> ", 5_000_000, "prompt returns");
+        -- footer/prompt guards sized from simulator step counts
+        -- (DIR footer ~2.1M steps after HANGMAN, prompt return
+        -- ~0.9M steps; ~6.5 cycles/step in VHDL, 19 Dec 2026)
+        wait_contains("bytes free", 30_000_000, "DIR free-space footer");
+        wait_contains("A:\> ", 30_000_000, "prompt returns");
 
         tick(2);
         if errors = 0 then

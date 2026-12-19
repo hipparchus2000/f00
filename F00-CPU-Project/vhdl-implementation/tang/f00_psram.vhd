@@ -27,9 +27,15 @@
 --   behavioural -- a small synchronous RAM behind the same
 --     req/done handshake, completing in 2 clocks. This is what the
 --     testbenches verify (window decode, banking, CPU stall) and
---     what GHDL synthesis shape-checks. It is NOT the full 8 MB:
---     BEHAV_WORDS words indexed by bank[1:0] & offset[10:0] by
---     default, so banks alias every 4 and offsets every 2048 words.
+--     what GHDL synthesis shape-checks. By default it is NOT the
+--     full 8 MB: BEHAV_WORDS words indexed by bank[1:0] &
+--     offset[10:0], so banks alias every 4 and offsets every
+--     2048 words. That aliasing is fine for window/banking tests
+--     but breaks real DOS use (R: RAM-disk format + bank-255
+--     shell state alias onto each other and the boot testbench
+--     hangs before the prompt), so a testbench that boots the
+--     DOS must set BEHAV_WORDS >= 2**22, which selects the full
+--     22-bit word address with no aliasing (f00_boot_tb does).
 --     Never build this architecture for the board: the physical
 --     ports would be unconnected top-level pins.
 --   gowin_ip -- adapter FSM to the generated Gowin IP, crossing
@@ -82,7 +88,10 @@ end entity f00_psram;
 architecture behavioural of f00_psram is
     type mem_t is array (0 to BEHAV_WORDS - 1)
         of std_logic_vector(15 downto 0);
-    signal mem : mem_t := (others => (others => '0'));
+    -- mem is a process variable, not a signal: at the full
+    -- 4M-word size a signal array exhausts GHDL memory, a
+    -- variable array is plain storage. Only the process below
+    -- touches it, and read/write are mutually exclusive there.
     signal busy_r, done_r : std_logic := '0';
     signal addr_r : std_logic_vector(21 downto 0) := (others => '0');
     signal we_r : std_logic := '0';
@@ -92,8 +101,12 @@ architecture behavioural of f00_psram is
         return natural is
         variable idx : natural;
     begin
-        -- bank low bits in the high index bits so bank switching
-        -- is observable in tests despite the small RAM
+        if BEHAV_WORDS >= 4194304 then
+            -- full 8 MB: no aliasing (DOS-boot testbench)
+            return to_integer(unsigned(a));
+        end if;
+        -- small RAM: bank low bits in the high index bits so
+        -- bank switching is observable in tests despite aliasing
         idx := to_integer(unsigned(a(15 downto 14)) &
                           unsigned(a(10 downto 0)));
         return idx mod BEHAV_WORDS;
@@ -110,6 +123,7 @@ begin
     IO_psram_rwds <= (others => 'Z');
 
     process(CLK, RESET_N)
+        variable mem : mem_t := (others => (others => '0'));
     begin
         if RESET_N = '0' then
             busy_r <= '0';
@@ -126,7 +140,7 @@ begin
                 end if;
             else
                 if we_r = '1' then
-                    mem(index_of(addr_r)) <= wdata_r;
+                    mem(index_of(addr_r)) := wdata_r;
                 else
                     RDATA <= mem(index_of(addr_r));
                 end if;

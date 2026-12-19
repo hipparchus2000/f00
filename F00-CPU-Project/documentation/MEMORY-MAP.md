@@ -20,8 +20,10 @@ identically in simulator and VHDL.
 Tang Nano 9K: GW1NR-9 (8,640 LUT4), 468 Kbit BSRAM, 64 Mbit
 (8 MB) PSRAM, 32 Mbit SPI flash, TF/microSD slot, HDMI, USB-C
 BL702 JTAG/UART, RGB/SPI display FPC, 2x24 GPIO. Pin assignments
-must be taken from the board schematic at bring-up; nothing here
-invents pin numbers.
+are in `vhdl-implementation/tang/f00_tang.cst`, each sourced in
+the tang README "Pin sources" (schematic net names + Sipeed
+examples); the only chosen assignment is PS/2 on GPIO 25/26,
+labelled chosen. Nothing here invents pin numbers.
 
 ## Logical address space (16-bit words)
 
@@ -56,29 +58,39 @@ write below `0x2000` except the UART.
 * **PSRAM (8 MB)** is the huge overkill, and that is the point:
   banked expansion through the `0x8000` window (256 banks of
   16K words = 4M words), a RAM disk for the DOS, and/or an HDMI
-  framebuffer (640x480x8bpp is 300 KiB — trivial in 8 MB). A PSRAM
-  controller is **not yet implemented**; the bank register and
-  window are reserved in the map so software can be written
-  against them.
-* **SPI flash (32 Mbit)** holds the FPGA bitstream and can hold a
-  fallback monitor image.
+  framebuffer (640x480x8bpp is 300 KiB — trivial in 8 MB). The
+  PSRAM window adapter exists in VHDL (`f00_psram.vhd`:
+  behavioural architecture testbench-verified; `gowin_ip`
+  adapter skeleton to Gowin's PSRAM Memory Interface HS IP,
+  UNVERIFIED until the IP is generated and reconciled at
+  bring-up).
+* **SPI flash (32 Mbit)** holds the FPGA bitstream. (No fallback
+  monitor image is implemented; the boot failure path is
+  `NO DOS` + halt, below.)
 * **TF/microSD** is the DOS disk: SD over SPI
   (`vhdl-implementation/soc/f00_sd_card.vhd`, CMD17/CMD24 block
   read/write, simulated against a behavioural card model).
 
 ## Boot sequence (implemented in simulator; Tang BSRAM init)
 
-1. FPGA configures from SPI flash; BSRAM is initialised with a
-   small boot ROM at `0x0000` (BSRAM init contents).
+1. FPGA configures from embedded/SPI flash; BSRAM init contents
+   (`f00_boot_init.vhd`, generated from `dos/boot_tang.f00`) put
+   a stub at `0x0000` that jumps to the boot ROM at `0x2000`
+   (variables at `0x2C00`). In the simulator the equivalent boot
+   ROM (`dos/boot.f00`) sits at `0x6000`.
 2. Boot ROM initialises the SD card over SPI (CMD0/CMD8/ACMD41).
-3. Boot ROM (`dos/boot.f00`) parses the FAT16 BPB, finds
-   `DOS.SYS` in the root directory, follows its cluster chain
-   loading it into RAM at `0x0000`, and jumps to it.
-4. If no card or no image: fall back to the monitor image in
-   SPI flash/BSRAM, banner + `F00> ` prompt on the UART
-   (USB-C BL702 bridge) so the board is usable with just a cable.
-5. Monitor `L` loads hex over UART today; loading from SD is the
-   same code path once the boot ROM exists.
+   It expects a plain FAT16 volume at sector 0 — **no partition
+   table**; write the `f00fs.py bootimage` raw to the card
+   (`documentation/TANG-BRINGUP.md` stage 2).
+3. Boot ROM parses the FAT16 BPB, finds `DOS.SYS` in the root
+   directory, follows its cluster chain loading it into RAM at
+   `0x0000`, and jumps to it.
+4. If no card, bad BPB, or no `DOS.SYS`: prints `NO DOS` on the
+   UART (USB-C BL702 bridge) and the HDMI console, then halts.
+   There is no fallback monitor in flash; reset retries the card
+   (boot ROM intact in BSRAM until a successful load overwrites
+   it — after that, reset re-enters the DOS, and a cold boot
+   needs a power cycle so BSRAM re-initialises).
 
 ## Peripherals
 
@@ -97,7 +109,9 @@ write below `0x2000` except the UART.
 Implemented and simulated: unified-memory SoC, DOS + boot ROM
 booting from FAT16 storage with screen/keyboard/RAM disk in the
 system simulator and web IDE, Tang top-level VHDL package with
-video/keyboard/PSRAM testbenches passing. Not yet: Gowin
-synthesis/place-and-route, PSRAM IP reconciliation, real-board
-bring-up. See `documentation/DOS.md` and
+video/bitmap/keyboard/AY/HDMI-audio/PSRAM/boot testbenches
+passing under GHDL. Not yet: Gowin synthesis/place-and-route
+(scripted project creation in `tang/build_gowin.tcl`,
+UNVERIFIED), PSRAM IP reconciliation, real-board bring-up.
+See `documentation/DOS.md`, `documentation/TANG-BRINGUP.md` and
 `vhdl-implementation/tang/README.md`.

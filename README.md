@@ -29,7 +29,20 @@ images, manifest with exact expected outputs:
 `python3 F00-CPU-Project/tools/build_programs.py`. Instruction test
 suite (every opcode, flags, branches, traps, MMU, protection) in
 `F00-CPU-Project/tests/instruction/`; memory map and Tang Nano 9K
-boot sequence in `F00-CPU-Project/documentation/MEMORY-MAP.md`.
+boot sequence in `F00-CPU-Project/documentation/MEMORY-MAP.md`,
+DOS/console contract in `F00-CPU-Project/documentation/DOS.md`.
+
+### Tang Nano 9K hardware (source complete, board bring-up pending)
+Complete bitstream source for a Sipeed Tang Nano 9K (Gowin
+GW1NR-9C): CPU + unified RAM + SD/TF + UART + HDMI text/bitmap
+console with AY sound over HDMI audio + PS/2 keyboard + banked
+8 MB PSRAM window, DOS booting from a raw FAT16 TF card.
+Everything portable is GHDL-simulated and passing; nothing has
+been through Gowin synthesis or real hardware yet. Start with
+[`F00-CPU-Project/vhdl-implementation/tang/README.md`](F00-CPU-Project/vhdl-implementation/tang/README.md)
+(architecture, pin sources, Gowin build steps) and
+[`F00-CPU-Project/documentation/TANG-BRINGUP.md`](F00-CPU-Project/documentation/TANG-BRINGUP.md)
+(staged board-arrival checklist).
 
 ## 📁 Project Structure
 
@@ -59,7 +72,10 @@ F00-CPU-Project/
 
 ## 🎯 F00 CPU Overview
 
-The F00 is a **16-bit Harvard architecture** embedded CPU designed for:
+The F00 is a **16-bit Harvard-port** embedded CPU (the current
+SoC maps instruction and data ports onto one unified memory, so
+loaded programs execute — see `documentation/MEMORY-MAP.md`)
+designed for:
 - **FPGA implementation** (portable VHDL, block-RAM friendly)
 - **Real-time applications** (no virtual memory overhead)
 - **Educational use** (clean, simple instruction set)
@@ -67,7 +83,8 @@ The F00 is a **16-bit Harvard architecture** embedded CPU designed for:
 
 ### Key Features
 - **32 general-purpose registers** (R0-R31)
-- **64KB instruction space** + **64KB data space**
+- **64K-word unified address space** (Harvard ports, one memory;
+  16K words of BSRAM on the Tang Nano 9K + banked PSRAM window)
 - **Memory-mapped I/O** with virtual UART
 - **Supervisor/user modes** with MMU support
 - **Interrupt handling** and system calls
@@ -108,6 +125,7 @@ START:  LOADIMM R0,32767    ; UART address
 
 ### For Hardware Engineers  
 - **[VHDL Implementation](F00-CPU-Project/vhdl-implementation/)** - Complete CPU in portable VHDL (ISM sequencer + datapath/ALU/register file/MMU), GHDL-verified against a golden model; runs the example programs
+- **[Tang Nano 9K](F00-CPU-Project/vhdl-implementation/tang/README.md)** - Board top level, pin constraints with sources, Gowin build (`build_gowin.tcl`, UNVERIFIED), and the [bring-up checklist](F00-CPU-Project/documentation/TANG-BRINGUP.md)
 
 ## 🎮 Instruction Set Highlights
 

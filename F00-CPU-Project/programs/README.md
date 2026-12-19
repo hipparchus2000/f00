@@ -257,27 +257,39 @@ builtins in `gen_apps.py`:
 
 The gfx opcodes are appended after the original opcode set
 (numbers unchanged) and the native handlers are only emitted
-into apps that call `gfx_*`, so non-graphics apps are
-byte-identical to before.  A graphics app's VM runtime is
+into apps that call `gfx_*`.  A graphics app's VM runtime is
 4034 code words of the 4096-word DOS code segment; app data
 (code segment aside) must still fit the 4096-word data
 segment, which is the binding limit for the two games
-(KIP 3993 words, JUNE 4090 words, including bytecode, packed
-sprites/maps and stacks).
+(KIP 4025 words, JUNE 4080 words, including bytecode, packed
+sprites/maps and stacks).  The compiler strength-reduces
+`x * 2**k` to a shift and `x % 2**k` to a mask, and compiles
+conditions (`and`/`or`/`not`/`== 0`/`!= 0`) as jumps instead
+of materialising 0/1 through the software compare -- both
+save data-segment space and per-frame steps in every app.
 
 Both games are original platformers with two tile levels
 each, a title screen, HUD (score/level/lives), AY sound
 effects, game-over/win screens and Q quitting back to text
 mode (`gfx_mode(0)`, clear, message).  The camera follows the
-player in tile steps: visible tiles are fully redrawn when
-the camera tile changes (or score/lives change), and between
-steps only sprites are erased by redrawing the tiles under
-them and redrawn through the native blit/mask loops.  A
-bytecode VM cannot afford a full redraw every frame, and
-toroidal hardware scroll would need edge-strip tile slicing
-plus a moving HUD; tile-step camera is the performant simple
-choice (the scroll registers are still used for KIP's title
-intro).  Background is sky plus tile decorations, so tile
+player pixel-smoothly: visible tiles are fully redrawn when
+the camera tile changes (or score/lives change), the hardware
+scroll register carries the sub-tile offset (0..15), and
+between tile steps only sprites are erased by redrawing the
+tiles under them and redrawn through the native blit/mask
+loops, plus the HUD repainted at the scroll offset (mask
+glyphs, not rect-per-pixel text) so it stays stationary.  The
+scroll wrap strip at the right edge (up to 15px) shows the
+leftmost tile column, mostly sky/ground.  This replaced a
+tile-step camera whose 16px snap every ~5 frames was the
+visible jerk; a full redraw every frame is still not
+affordable (one game frame measures ~97k VM steps idle /
+~110k moving for KIP, ~113k / ~128k for JUNE, against a
+50k-step 60Hz frame budget at the assumed 3MHz -- down from
+~112k/~161k and ~131k/~183k before the smoothness work, but
+the VM dispatch/fetch cost dominates, so the web IDE paces
+completed frames rather than rendering partial ones).
+Background is sky plus tile decorations, so tile
 redraw exactly restores what a sprite covered.  Level maps and sprite patterns are kept as readable
 comments in `programs/src/kip.py` / `june.py` next to the
 packed data actually stored (4 bits/tile, packed nibbles /

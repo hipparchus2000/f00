@@ -35,6 +35,7 @@ score = 0
 lives = 3
 level = 1
 camx = 0
+camoff = 0
 invuln = 0
 hold = 0
 move = 0
@@ -49,6 +50,11 @@ gameover = 0
 # 3x5 font, 2 bytes per glyph, bits row-major MSB first.
 CHARSET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 !:-./+="
 FONT = "\xed\x2b\xae\x6b\x23\x39\x6e\x6b\xa7\x79\xa4\x79\x6b\x39\xed\x5b\x97\x74\x6a\x32\xad\x5b\x27\x49\xed\x5f\xfd\x5f\x6a\x2b\xa4\x6b\x73\x2b\xad\x6b\x8e\x38\x92\x74\x6f\x5b\x6a\x5b\xfd\x5b\xad\x5a\x92\x5a\xa7\x72\x6f\x7b\x97\x2c\xa7\x62\x8e\x62\xc9\x5b\x8e\x79\xaa\x39\x92\x72\xaa\x2a\xce\x2a\x00\x00\x82\x24\x10\x04\xc0\x01\x02\x00\xa4\x12\xd0\x05\x38\x0e"
+# HUD digit/letter glyphs as 1bpp masks (3x5, padded to
+# 6 bytes = 3 words each, since gfx src offsets are words,
+# "0123456789LV") so the HUD can be repainted at the scroll
+# offset every frame without draw_char rect-per-pixel cost.
+HUDMASK = "\xe0\xa0\xa0\xa0\xe0\x00\x40\xc0\x40\x40\xe0\x00\xc0\x20\x40\x80\xe0\x00\xc0\x20\x40\x20\xc0\x00\xa0\xa0\xe0\x20\x20\x00\xe0\x80\xc0\x20\xc0\x00\x60\x80\xc0\xa0\x40\x00\xe0\x20\x40\x40\x40\x00\x40\xa0\x40\xa0\x40\x00\x40\xa0\x60\x20\xc0\x00\x80\x80\x80\x80\xe0\x00\xa0\xa0\xa0\xa0\x40\x00"
 
 # Sprite data, pre-packed for gfx_blit (nibbles, low = left
 # pixel, 0 transparent) and gfx_mask (1bpp MSB first).  The
@@ -232,7 +238,7 @@ def draw_num(x, y, n, col):
 
 
 def solid_px(x, y):
-    if x < 0 or x >= LW * 16:
+    if x < 0 or x >= 768:
         return 1
     if y < 0 or y >= 160:
         return 0
@@ -240,13 +246,33 @@ def solid_px(x, y):
     return c == 1 or c == 2
 
 
+def solid_row(x, y):
+    if y < 0 or y >= 160:
+        return 0
+    r = (y >> 4) * 48 + (x >> 4)
+    c = mapbuf[r]
+    if c == 1 or c == 2:
+        return 1
+    if (x & 15) <= 4:
+        return 0                # right corner in same tile
+    c = mapbuf[r + 1]
+    if c == 1 or c == 2:
+        return 1
+    return 0
+
+
 def collide(x, y):
-    return (solid_px(x, y) or solid_px(x + PW - 1, y) or
-            solid_px(x, y + PH - 1) or solid_px(x + PW - 1, y + PH - 1))
+    # Corner-tile test without four solid_px calls (they
+    # dominated frame cost at up to a dozen checks a frame).
+    if x < 0 or x > 756:
+        return 1
+    if solid_row(x, y):
+        return 1
+    return solid_row(x, y + PH - 1)
 
 
 def load_level(n):
-    global nenemy, px, py, vy, camx, startx, starty, invuln
+    global nenemy, px, py, vy, camx, camoff, startx, starty, invuln
     global complete, move, hold, jumpq
     src = MAP1
     if n == 2:
@@ -285,6 +311,7 @@ def load_level(n):
     py = starty
     vy = 0
     camx = 0
+    camoff = 0
     invuln = 0
     complete = 0
     move = 0
@@ -343,7 +370,7 @@ def update_enemies():
 
 
 def update():
-    global px, py, vy, ground, camx, invuln, jumpq, hold, move
+    global px, py, vy, ground, camx, camoff, invuln, jumpq, hold, move
     global score, complete
     if hold > 0:
         hold = hold - 1
@@ -357,19 +384,12 @@ def update():
         jumpq = 0
         ground = 0
         sfx(320)
-    # Horizontal, one pixel at a time so walls stop us cleanly.
-    step = 0
-    if move > 0:
-        step = 1
-    elif move < 0:
-        step = 0 - 1
-    n = 0
-    while n < 3 and step != 0:
-        if collide(px + step, py):
-            n = 3
-        else:
-            px = px + step
-            n = n + 1
+    # Move the full 3px, then back out of any wall: one
+    # collide check instead of three (3px < tile, no tunnel).
+    if move != 0:
+        px = px + move + move + move
+        while collide(px, py):
+            px = px - move
     if px < 0:
         px = 0
     if px > LW * 16 - PW:
@@ -378,19 +398,16 @@ def update():
     vy = vy + 1
     if vy > 8:
         vy = 8
-    vstep = 1
-    if vy < 0:
-        vstep = 0 - 1
-    n = vy
-    if n < 0:
-        n = 0 - n
-    while n > 0:
-        if collide(px, py + vstep):
+    # Full vertical step, then back out (vy <= 8 < tile).
+    if vy != 0:
+        vstep = 1
+        if vy < 0:
+            vstep = 0 - 1
+        py = py + vy
+        if collide(px, py):
+            while collide(px, py):
+                py = py - vstep
             vy = 0
-            n = 0
-        else:
-            py = py + vstep
-            n = n - 1
     ground = collide(px, py + 1)
     # Springs, spikes, pickups and the exit, by centre tile.
     if py < 150:
@@ -416,11 +433,13 @@ def update():
     if invuln > 0:
         invuln = invuln - 1
     update_enemies()
-    camx = ((px + 6) // 16 - 7) * 16
-    if camx < 0:
-        camx = 0
-    if camx > LW * 16 - 224:
-        camx = LW * 16 - 224
+    smooth = px + 6 - 112
+    if smooth < 0:
+        smooth = 0
+    if smooth > 544:            # LW*16 - 224
+        smooth = 544
+    camoff = smooth & 15
+    camx = smooth - camoff
 
 
 def draw_tile(tx, ty, sx, sy):
@@ -492,15 +511,28 @@ def draw_sprites():
         gfx_blit(px - camx, py + bob, 12, 14, off, 0)
 
 
-def draw_hud():
-    gfx_rect(0, 0, 224, 13, 2)
-    gfx_blit(4, 2, 8, 8, STAR_R, 0)
-    draw_num(16, 4, score, 3)
-    draw_text(92, 4, "LV", 3, 1)
-    draw_char(100, 4, 48 + level, 14, 1)
+def draw_hud(off):
+    # Painted in the framebuffer at x=off so the scroll
+    # register leaves the HUD stationary on screen.  The bar
+    # itself is full-width in fb (painted by draw(), and
+    # repainted if sprite erase touches it), so only the
+    # elements move; erase their previous positions first.
+    gfx_rect(0, 0, 52, 13, 2)
+    gfx_rect(88, 0, 32, 13, 2)
+    gfx_rect(172, 0, 52, 13, 2)
+    gfx_blit(4 + off, 2, 8, 8, STAR_R, 0)
+    d = 1000
+    x = 16 + off
+    while d > 0:
+        gfx_mask(x, 4, 3, 5, HUDMASK + ((score // d) % 10) * 3, 3)
+        x = x + 4
+        d = d // 10
+    gfx_mask(92 + off, 4, 3, 5, HUDMASK + 30, 3)
+    gfx_mask(96 + off, 4, 3, 5, HUDMASK + 33, 3)
+    gfx_mask(100 + off, 4, 3, 5, HUDMASK + level * 3, 14)
     i = 0
     while i < lives:
-        gfx_mask(196 - i * 10, 3, 7, 6, HEART_M, 4)
+        gfx_mask(196 - i * 10 + off, 3, 7, 6, HEART_M, 4)
         i = i + 1
 
 
@@ -517,7 +549,9 @@ def draw():
             ty = ty + 1
         tx = tx + 1
     draw_sprites()
-    draw_hud()
+    gfx_rect(0, 0, 224, 13, 2)
+    draw_hud(camoff)
+    gfx_scroll(camoff, 0)
 
 
 def erase_region(x, y, w, h):
@@ -534,7 +568,10 @@ def erase_region(x, y, w, h):
     while ty <= ty1:
         txx = tx
         while txx <= tx1:
-            draw_tile(txx, ty, txx * 16 - camx, ty * 16)
+            if txx >= 0 and txx < LW and mapbuf[ty * LW + txx] == 0:
+                gfx_rect(txx * 16 - camx, ty * 16, 16, 16, 1)
+            else:
+                draw_tile(txx, ty, txx * 16 - camx, ty * 16)
             txx = txx + 1
         ty = ty + 1
 
@@ -633,6 +670,7 @@ def title():
 
 
 def banner(lines, col):
+    gfx_scroll(0, 0)
     gfx_clear(2)
     draw_text_c(52, lines, col, 3)
     draw_num(96, 92, score, 3)
@@ -652,6 +690,7 @@ def play():
         while not quit and not complete and not gameover:
             poll_keys()
             oldcam = camx
+            oldoff = camoff
             oldscore = score
             oldlives = lives
             oldpx = px
@@ -663,7 +702,11 @@ def play():
                 erase_sprites(oldpx, oldpy)
                 draw_sprites()
                 if py < 16:
-                    draw_hud()
+                    gfx_rect(0, 0, 224, 13, 2)
+                    draw_hud(camoff)
+                elif camoff != oldoff:
+                    draw_hud(camoff)
+            gfx_scroll(camoff, 0)
             gfx_vsync()
             frame_n = frame_n + 1
         if quit or gameover:
@@ -672,6 +715,7 @@ def play():
             level = 3
         else:
             level = 2
+            gfx_scroll(0, 0)
             gfx_clear(2)
             draw_text_c(64, "LEVEL 2", 3, 3)
             draw_text_c(134, "PRESS SPACE", 3, 1)

@@ -284,6 +284,40 @@ class FnCompiler:
         elif isinstance(node, ast.Name):
             self.load_name(node.id)
         elif isinstance(node, ast.BinOp):
+            # Strength reduction: MUL/DIVMOD handlers are software
+            # loops (~200 steps), so x * 2**k becomes x << k and
+            # x % 2**k becomes x & (2**k - 1).  Both preserve
+            # 16-bit/Python semantics exactly (mod by a positive
+            # power of two is the low bits, even for negatives).
+            def const_int(n):
+                if isinstance(n, ast.Constant) and \
+                        isinstance(n.value, int):
+                    return n.value
+                if isinstance(n, ast.UnaryOp) and \
+                        isinstance(n.op, ast.USub):
+                    v = const_int(n.operand)
+                    return -v if v is not None else None
+                return None
+            if isinstance(node.op, ast.Mult):
+                for side, other in ((node.right, node.left),
+                                    (node.left, node.right)):
+                    k = const_int(side)
+                    if k is not None and 2 <= abs(k) <= 32768 and \
+                            abs(k) & (abs(k) - 1) == 0:
+                        self.expr(other)
+                        app.push_const(abs(k).bit_length() - 1)
+                        app.emit('SHL')
+                        if k < 0:
+                            app.emit('NEG')
+                        return
+            if isinstance(node.op, ast.Mod):
+                k = const_int(node.right)
+                if k is not None and 2 <= k <= 32768 and \
+                        k & (k - 1) == 0:
+                    self.expr(node.left)
+                    app.push_const(k - 1)
+                    app.emit('AND')
+                    return
             self.expr(node.left)
             self.expr(node.right)
             op = {ast.Add: 'ADD', ast.Sub: 'SUB', ast.Mult: 'MUL',
@@ -339,8 +373,7 @@ class FnCompiler:
             self.call(node)
         elif isinstance(node, ast.IfExp):
             els, end = app.new_label(), app.new_label()
-            self.expr(node.test)
-            app.emit16('JZ', els)
+            self.jump_if_false(node.test, els)
             self.expr(node.body)
             app.emit16('JMP', end)
             app.mark(els)
@@ -399,6 +432,68 @@ class FnCompiler:
             return
         raise CompileError(f'unknown function {name}')
 
+    # -- conditions -------------------------------------------------
+    # Compile a test as jumps instead of materialising 0/1:
+    # and/or short-circuit directly, ==0/!=0/not need no CMPS
+    # call.  Saves bytecode (data-segment space) and frame cost
+    # in the games' per-frame tests.  Truthiness only, exactly
+    # as Python condition context; side effects and
+    # short-circuit order are preserved.
+    def _cmp_zero(self, node):
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and \
+                isinstance(node.ops[0], (ast.Eq, ast.NotEq)):
+            for side, other in ((node.comparators[0], node.left),
+                                (node.left, node.comparators[0])):
+                if isinstance(side, ast.Constant) and side.value == 0:
+                    return other, isinstance(node.ops[0], ast.Eq)
+        return None
+
+    def jump_if_false(self, node, label):
+        app = self.app
+        if isinstance(node, ast.BoolOp) and \
+                isinstance(node.op, ast.And):
+            for v in node.values:
+                self.jump_if_false(v, label)
+        elif isinstance(node, ast.BoolOp):      # Or
+            true = app.new_label()
+            for v in node.values[:-1]:
+                self.jump_if_true(v, true)
+            self.jump_if_false(node.values[-1], label)
+            app.mark(true)
+        elif isinstance(node, ast.UnaryOp) and \
+                isinstance(node.op, ast.Not):
+            self.jump_if_true(node.operand, label)
+        elif self._cmp_zero(node):
+            other, is_eq = self._cmp_zero(node)
+            self.expr(other)
+            app.emit16('JNZ' if is_eq else 'JZ', label)
+        else:
+            self.expr(node)
+            app.emit16('JZ', label)
+
+    def jump_if_true(self, node, label):
+        app = self.app
+        if isinstance(node, ast.BoolOp) and \
+                isinstance(node.op, ast.Or):
+            for v in node.values:
+                self.jump_if_true(v, label)
+        elif isinstance(node, ast.BoolOp):      # And
+            end = app.new_label()
+            for v in node.values[:-1]:
+                self.jump_if_false(v, end)
+            self.jump_if_true(node.values[-1], label)
+            app.mark(end)
+        elif isinstance(node, ast.UnaryOp) and \
+                isinstance(node.op, ast.Not):
+            self.jump_if_false(node.operand, label)
+        elif self._cmp_zero(node):
+            other, is_eq = self._cmp_zero(node)
+            self.expr(other)
+            app.emit16('JZ' if is_eq else 'JNZ', label)
+        else:
+            self.expr(node)
+            app.emit16('JNZ', label)
+
     # -- statements -------------------------------------------------
     def stmt(self, node):
         app = self.app
@@ -416,8 +511,7 @@ class FnCompiler:
             self.assign(node.target, fake, already=True)
         elif isinstance(node, ast.If):
             els, end = app.new_label(), app.new_label()
-            self.expr(node.test)
-            app.emit16('JZ', els)
+            self.jump_if_false(node.test, els)
             self.block(node.body)
             app.emit16('JMP', end)
             app.mark(els)
@@ -426,8 +520,7 @@ class FnCompiler:
         elif isinstance(node, ast.While):
             top, end = app.new_label(), app.new_label()
             app.mark(top)
-            self.expr(node.test)
-            app.emit16('JZ', end)
+            self.jump_if_false(node.test, end)
             self.loops.append((end, top))
             self.block(node.body)
             self.loops.pop()

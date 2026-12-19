@@ -370,6 +370,42 @@ class TestGames(AppTest):
         self.assertFalse(self.sys.gfx_enabled)
         self.assertGreater(len(self.sys.ay_log), ay_before)
 
+    def test_kip_smooth_scroll_camera(self):
+        # Pixel-smooth camera: holding RIGHT, the hardware
+        # scroll register must walk the sub-tile offset
+        # (3px/frame mod 16) once the camera unclamps, instead
+        # of staying 0 with 16px tile-step camera snaps.
+        self.type('KIP\n')
+        self.run_gfx_until()
+        self.type(' ')            # leave title
+        seen = []
+        for chunk in range(240):
+            self.arrow('right')
+            if chunk % 9 == 0:
+                self.type(' ')    # hop enemies/pits
+            self.sys.run(max_steps=50000)
+            if not seen or seen[-1] != self.sys.gfx_scroll_x:
+                seen.append(self.sys.gfx_scroll_x)
+            if len(set(seen) - {0}) >= 8:
+                break
+        nonzero = set(seen) - {0}
+        self.assertGreaterEqual(
+            len(nonzero), 8,
+            f'scroll offsets seen: {seen}')
+        # Consecutive offsets advance by the 3px/frame player
+        # step (mod 16), apart from respawn resets to 0.
+        steps = [(b - a) % 16 for a, b in zip(seen, seen[1:])
+                 if b != 0]
+        # Mostly the full 3px step; less when a wall/enemy
+        # backs the player off.  Never a tile-size snap.
+        self.assertTrue(
+            steps and max(steps) <= 3 and
+            steps.count(3) >= len(steps) // 2,
+            f'scroll sequence: {seen}')
+        self.type('q')
+        self.run_to_prompt(chunks=600)
+        self.assertFalse(self.sys.gfx_enabled)
+
     def test_june_bitmap_play_quit(self):
         ay_before = len(self.sys.ay_log)
         self.type('JUNE\n')

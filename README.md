@@ -2,6 +2,8 @@
 
 # F00 CPU Project
 
+**Support LenaOS Team:** [Ko-fi — one-off £1](https://ko-fi.com/lenaosteam) · [Patreon — £5, £15 or £100 a month](https://www.patreon.com/c/LenaOSTeam)
+
 A complete development environment and implementation for the F00 16-bit embedded CPU, originally designed by Jeff Davies in 1999 — web IDE, VHDL CPU, DOS and software library, and a full FPGA system for the Tang Nano 9K.
 [try IDE](https://raw.githack.com/hipparchus2000/f00/master/F00-CPU-Project/web-ide/f00-web-ide.html)
 

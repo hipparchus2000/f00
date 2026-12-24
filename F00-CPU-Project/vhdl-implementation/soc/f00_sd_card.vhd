@@ -143,9 +143,14 @@ architecture rtl of f00_sd_card is
     signal spi_div     : std_logic_vector(15 downto 0) :=
         std_logic_vector(to_unsigned(INIT_CLK_DIV, 16));
 
-    -- block buffer RAM
+    -- block buffer RAM: distributed RAM (SSRAM/LUT), never
+    -- a BSRAM block -- on the Tang Nano 9K BSRAM is fully
+    -- committed to main RAM + framebuffer (see tang/README).
     type buf_t is array (0 to 511) of std_logic_vector(7 downto 0);
+    attribute syn_ramstyle : string;
     signal buf_mem     : buf_t := (others => (others => '0'));
+    attribute syn_ramstyle of buf_mem : signal is
+        "distributed_ram";
     signal buf_rdata_c : std_logic_vector(7 downto 0) := (others => '0');
     signal buf_addr_mux  : std_logic_vector(8 downto 0);
     signal buf_wdata_mux : std_logic_vector(7 downto 0);

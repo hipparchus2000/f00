@@ -24,18 +24,15 @@
 -- design are listed in tang/README.md.
 --
 -- Two architectures:
---   behavioural -- a small synchronous RAM behind the same
---     req/done handshake, completing in 2 clocks. This is what the
---     testbenches verify (window decode, banking, CPU stall) and
---     what GHDL synthesis shape-checks. By default it is NOT the
---     full 8 MB: BEHAV_WORDS words indexed by bank[1:0] &
---     offset[10:0], so banks alias every 4 and offsets every
---     2048 words. That aliasing is fine for window/banking tests
---     but breaks real DOS use (R: RAM-disk format + bank-255
---     shell state alias onto each other and the boot testbench
---     hangs before the prompt), so a testbench that boots the
---     DOS must set BEHAV_WORDS >= 2**22, which selects the full
---     22-bit word address with no aliasing (f00_boot_tb does).
+--   behavioural -- a small synchronous RAM (f00_dp_ram16, so
+--     explicit DPB blocks when USE_GOWIN_PRIMITIVES is true:
+--     BEHAV_WORDS/1024 blocks, 8 at the 8192 default -- a
+--     synthesis-trial configuration only, never the board)
+--     behind the same req/done handshake, completing in
+--     2 clocks. This is what the testbenches verify (window decode, banking, CPU stall) and
+--     what GHDL synthesis shape-checks. It is NOT the full 8 MB:
+--     BEHAV_WORDS words indexed by bank[1:0] & offset[10:0] by
+--     default, so banks alias every 4 and offsets every 2048 words.
 --     Never build this architecture for the board: the physical
 --     ports would be unconnected top-level pins.
 --   gowin_ip -- adapter FSM to the generated Gowin IP, crossing
@@ -54,7 +51,9 @@ use IEEE.numeric_std.all;
 
 entity f00_psram is
     generic (
-        BEHAV_WORDS : natural := 8192  -- behavioural arch only
+        BEHAV_WORDS : natural := 8192;  -- behavioural arch only
+        -- behavioural arch only: explicit Gowin DPB RAM
+        USE_GOWIN_PRIMITIVES : boolean := false
     );
     port (
         CLK       : in  std_logic;  -- system clock (27 MHz)
@@ -86,12 +85,6 @@ end entity f00_psram;
 -- synthesis shape check only; see header for aliasing).
 ----------------------------------------------------------------------
 architecture behavioural of f00_psram is
-    type mem_t is array (0 to BEHAV_WORDS - 1)
-        of std_logic_vector(15 downto 0);
-    -- mem is a process variable, not a signal: at the full
-    -- 4M-word size a signal array exhausts GHDL memory, a
-    -- variable array is plain storage. Only the process below
-    -- touches it, and read/write are mutually exclusive there.
     signal busy_r, done_r : std_logic := '0';
     signal addr_r : std_logic_vector(21 downto 0) := (others => '0');
     signal we_r : std_logic := '0';
@@ -101,17 +94,34 @@ architecture behavioural of f00_psram is
         return natural is
         variable idx : natural;
     begin
-        if BEHAV_WORDS >= 4194304 then
-            -- full 8 MB: no aliasing (DOS-boot testbench)
-            return to_integer(unsigned(a));
-        end if;
-        -- small RAM: bank low bits in the high index bits so
-        -- bank switching is observable in tests despite aliasing
+        -- bank low bits in the high index bits so bank switching
+        -- is observable in tests despite the small RAM
         idx := to_integer(unsigned(a(15 downto 14)) &
                           unsigned(a(10 downto 0)));
         return idx mod BEHAV_WORDS;
     end function;
+
+    signal idx_r : natural range 0 to BEHAV_WORDS - 1 := 0;
+    signal ram_we : std_logic := '0';
+    signal ram_rdata : std_logic_vector(15 downto 0) :=
+        (others => '0');
 begin
+    idx_r <= index_of(addr_r);
+    -- The write lands on the edge that ends the busy cycle,
+    -- exactly as the old array write did; port A reads the
+    -- same index throughout, so ram_rdata is the addressed
+    -- word during the DONE cycle and holds while addr_r does.
+    ram_we <= busy_r and we_r;
+    RDATA <= ram_rdata;
+    ram : entity work.f00_dp_ram16
+        generic map (
+            DEPTH => BEHAV_WORDS, INIT_VALUE => x"0000",
+            USE_GOWIN_PRIMITIVES => USE_GOWIN_PRIMITIVES)
+        port map (
+            CLK => CLK,
+            A_ADDR => idx_r, A_RDATA => ram_rdata,
+            B_ADDR => idx_r, B_WDATA => wdata_r,
+            B_WE => ram_we, B_RDATA => open);
     BUSY <= busy_r;
     DONE <= done_r;
     INIT_DONE <= '1';
@@ -123,12 +133,10 @@ begin
     IO_psram_rwds <= (others => 'Z');
 
     process(CLK, RESET_N)
-        variable mem : mem_t := (others => (others => '0'));
     begin
         if RESET_N = '0' then
             busy_r <= '0';
             done_r <= '0';
-            RDATA <= (others => '0');
         elsif rising_edge(CLK) then
             done_r <= '0';
             if busy_r = '0' then
@@ -139,11 +147,7 @@ begin
                     busy_r <= '1';
                 end if;
             else
-                if we_r = '1' then
-                    mem(index_of(addr_r)) := wdata_r;
-                else
-                    RDATA <= mem(index_of(addr_r));
-                end if;
+                -- write/read itself is via the RAM above
                 busy_r <= '0';
                 done_r <= '1';
             end if;

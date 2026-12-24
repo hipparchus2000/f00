@@ -31,9 +31,9 @@
 -- the timing constants below are the only change, plus clocking.
 --
 -- Scroll/clear are queued operations executed by a small FSM over
--- a packed cell RAM (4 cells per 64-bit word, 500 words): scroll
--- copies 480 words + blanks 20 (~1000 clocks), clear writes 500
--- words. Cursor and attribute registers update immediately on the
+-- the cell RAM (one 16-bit cell per word, 2000 words): scroll
+-- copies 1920 cells + blanks 80 (~3840 clocks), clear writes 2000
+-- cells. Cursor and attribute registers update immediately on the
 -- CPU write, and queued operations carry their target cell index,
 -- so software-visible state is never behind the queue; the queue
 -- (256 entries) absorbs a full scroll's worth of unrolled STOREs.
@@ -57,7 +57,24 @@
 -- Bitmap mode (18 Dec 2026): 224x160, 4bpp, 16-colour RGB444
 -- palette, framebuffer 8960 words x 16 (4 pixels/word, nibble 0
 -- in bits 3:0 is the leftmost pixel) in BSRAM in this entity
--- (8960x16 = 143,360 bits; expect 9 Gowin 18Kbit BSRAM blocks).
+-- (8960x16 = 143,360 bits; 9 explicit Gowin DPB blocks).
+-- BSRAM repacking (24 Dec 2026): main RAM (16 DPB) + this
+-- framebuffer (9 DPB) already use 25 of the GW1NR-9C's 26
+-- BSRAM blocks, so the 2000-cell text RAM overlays the last
+-- 2000 framebuffer words (6960..8959, the bottom bitmap rows)
+-- instead of taking 2-4 blocks of its own, and the operation
+-- queue / font ROM are distributed RAM/ROM (SSRAM/LUT), not
+-- BSRAM. Text and bitmap are mode-exclusive displays, so the
+-- overlay costs simultaneity, not capacity: bitmap writes
+-- destroy the text screen, and leaving bitmap mode after any
+-- framebuffer write (or clear) blanks the text screen before
+-- queued putc operations replay; leaving bitmap mode with no
+-- framebuffer writes preserves the text screen. Text queue
+-- operations are held (not executed) while bitmap mode is on.
+-- GFX_DATA writes in text mode steal framebuffer port B from
+-- the text FSM for that cycle (the FSM retries), and GFX_DATA
+-- readback is held valid for 32 clocks after any GFX
+-- register access (and while BUSY='0').
 -- Displayed scaled x3 = 672x480 centred in 720x480 (24-pixel
 -- side borders in palette colour 0), hardware scroll with wrap.
 -- Single buffer: writes during active video can tear; software
@@ -208,6 +225,13 @@ use IEEE.std_logic_1164.all;
 use IEEE.numeric_std.all;
 
 entity f00_video_text is
+    generic (
+        -- true: cell/queue/framebuffer RAMs are explicit
+        -- Gowin DPB primitives (f00_dp_ram16); false:
+        -- behavioural RAMs for simulation. The board top
+        -- passes true; testbenches use the default.
+        USE_GOWIN_PRIMITIVES : boolean := false
+    );
     port (
         CLK       : in  std_logic;  -- pixel clock = system clock, 27 MHz
         RESET_N   : in  std_logic;
@@ -295,9 +319,12 @@ architecture rtl of f00_video_text is
     constant X_OFF    : natural := 40;   -- (720-640)/2
     constant Y_OFF    : natural := 40;   -- (480-400)/2
 
-    -- font ROM: 97 glyphs x 16 rows x 8 bits
+    -- font ROM: 97 glyphs x 16 rows x 8 bits. Distributed
+    -- ROM (LUT/SSRAM), never a BSRAM block: BSRAM is fully
+    -- committed to main RAM + framebuffer/cell overlay.
     type font_t is array (0 to 97 * 16 - 1)
         of std_logic_vector(7 downto 0);
+    attribute syn_romstyle : string;
     constant FONT : font_t := (
         -- glyph 0 ' '
         x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00",
@@ -494,6 +521,8 @@ architecture rtl of f00_video_text is
         -- glyph 96 '¬'
         x"00", x"00", x"00", x"00", x"00", x"00", x"FE", x"02", x"02", x"00", x"00", x"00", x"00", x"00", x"00", x"00"
     );
+    attribute syn_romstyle of FONT : constant is
+        "distributed_ram";
 
     function glyph_index(ch : std_logic_vector(7 downto 0))
         return natural is
@@ -532,35 +561,39 @@ architecture rtl of f00_video_text is
         end case;
     end function;
 
-    -- packed cell RAM: 500 words x 64 bits, 4 cells per word,
-    -- cell = attr(15:8) & char(7:0), lane i at bits 16i+15..16i.
-    -- Port A: display/debug read. Port B: FSM read/write.
-    -- Split into 16-bit lanes: a single 64-bit array is wider
-    -- than a Gowin BSRAM port and synthesis falls back to
-    -- 32,768 DFFs instead of inferring block RAM.
-    type cell_lane_t is array (0 to 499)
-        of std_logic_vector(15 downto 0);
-    signal cell_ram0 : cell_lane_t := (others => x"0720");
-    signal cell_ram1 : cell_lane_t := (others => x"0720");
-    signal cell_ram2 : cell_lane_t := (others => x"0720");
-    signal cell_ram3 : cell_lane_t := (others => x"0720");
-    signal ram_a_addr : natural range 0 to 499 := 0;
-    signal ram_a_data : std_logic_vector(63 downto 0) :=
+    -- Cell RAM overlay: 2000 cells x 16 bits (attr & char)
+    -- in framebuffer words CELL_BASE..8959 (see header). The
+    -- signals below are the text FSM / scanout view; the port
+    -- muxes further down map them onto the framebuffer RAM.
+    constant CELL_BASE : natural := 8960 - 2000;
+    signal ram_a_addr : natural range 0 to 1999 := 0;
+    signal ram_a_data : std_logic_vector(15 downto 0) :=
         (others => '0');
-    signal ram_b_addr : natural range 0 to 499 := 0;
-    signal ram_b_wdata : std_logic_vector(63 downto 0) :=
+    signal ram_b_addr : natural range 0 to 1999 := 0;
+    signal ram_b_wdata : std_logic_vector(15 downto 0) :=
         (others => '0');
     signal ram_b_we : std_logic := '0';
-    signal ram_b_data : std_logic_vector(63 downto 0) :=
+    signal ram_b_data : std_logic_vector(15 downto 0) :=
         (others => '0');
 
-    -- operation queue: op(31:30) index(29:19) attr(18:11) char(10:3)
-    -- op: 00 put, 01 put+scroll, 10 scroll, 11 clear
-    type queue_t is array (0 to 255) of std_logic_vector(31 downto 0);
-    signal queue_ram : queue_t := (others => (others => '0'));
-    signal q_head, q_tail : unsigned(7 downto 0) := (others => '0');
+    -- Operation queue: op(31:30) index(29:19) attr(18:11)
+    -- char(10:3), 256 entries x 32 bits in distributed RAM
+    -- (SSRAM/LUT, syn_ramstyle below), simple dual port:
+    -- synchronous read at q_head, write at q_tail. A push to
+    -- a full queue is dropped (OVERFLOW sticks) even in the
+    -- cycle the FSM pops, so head and tail addresses never
+    -- collide on a write-while-read at 256 deep.
+    type queue_t is array (0 to 255)
+        of std_logic_vector(31 downto 0);
+    attribute syn_ramstyle : string;
+    signal queue_mem : queue_t := (others => (others => '0'));
+    attribute syn_ramstyle of queue_mem : signal is
+        "distributed_ram";
+    signal q_head, q_tail : unsigned(7 downto 0) :=
+        (others => '0');
     signal q_count : natural range 0 to 256 := 0;
-    signal q_rdata : std_logic_vector(31 downto 0) := (others => '0');
+    signal q_rdata : std_logic_vector(31 downto 0) :=
+        (others => '0');
     signal overflow_r : std_logic := '0';
 
     signal cursor_r : natural range 0 to 1999 := 0;
@@ -578,8 +611,8 @@ architecture rtl of f00_video_text is
                    SCROLL_BLANK, CLEAR_WR);
     signal fsm : fsm_t := IDLE;
     signal op_r : std_logic_vector(31 downto 0) := (others => '0');
-    signal fsm_addr : natural range 0 to 499 := 0;
-    signal blank_word : std_logic_vector(63 downto 0) :=
+    signal fsm_addr : natural range 0 to 1999 := 0;
+    signal blank_word : std_logic_vector(15 downto 0) :=
         (others => '0');
 
     -- timing counters (fetch position; outputs lag by pipeline)
@@ -588,13 +621,11 @@ architecture rtl of f00_video_text is
     signal frame_cnt : unsigned(5 downto 0) := (others => '0');
 
     -- pipeline stage 1 (cell fetch result)
-    signal p1_lane : natural range 0 to 3 := 0;
     signal p1_charx : natural range 0 to 7 := 0;
     signal p1_row : natural range 0 to 15 := 0;
     signal p1_in_text : std_logic := '0';
     signal p1_cursor : std_logic := '0';
     signal p1_de, p1_hsync, p1_vsync : std_logic := '0';
-    signal dbg_lane : natural range 0 to 3 := 0;
     signal dbg_pending : std_logic := '0';
 
     -- pipeline stage 2 (font fetch)
@@ -676,12 +707,20 @@ architecture rtl of f00_video_text is
         return r;
     end function;
 
-    -- Byte lanes for Gowin BSRAM inference (a single
-    -- 8960x16 array fell back to 262,144 DFFs).
-    type fb_lane_t is array (0 to BMP_WORDS - 1)
-        of std_logic_vector(7 downto 0);
-    signal fb_ram0 : fb_lane_t := (others => (others => '0'));
-    signal fb_ram1 : fb_lane_t := (others => (others => '0'));
+    -- Framebuffer + cell overlay: one 8960x16 f00_dp_ram16
+    -- -- nine explicit Gowin DPB blocks on the board. Port A:
+    -- bitmap scanout read in bitmap mode, text cell fetch in
+    -- text mode. Port B: CPU GFX read/write and clear FSM,
+    -- borrowed by the text FSM in text mode (GFX writes and
+    -- clear steal it back, FSM retries). Inference fell back
+    -- to DFFs for every shape tried (8960x16: 262,144 DFFs;
+    -- byte lanes, depth halves and a 1024x16 chunk array
+    -- likewise); see f00_dp_ram.vhd.
+    signal fb_dirty_r : std_logic := '0';
+    signal gfx_steal : std_logic := '0';
+    signal boot_clear_done_r : std_logic := '0';
+    signal cell_clear_req_r : std_logic := '0';
+    signal cell_clear_ack : std_logic;
     signal fb_a_addr : natural range 0 to BMP_WORDS - 1 := 0;
     signal fb_a_data : std_logic_vector(15 downto 0) :=
         (others => '0');
@@ -701,6 +740,9 @@ architecture rtl of f00_video_text is
     signal gfx_frame_r : unsigned(15 downto 0) := (others => '0');
     signal gfx_clear_busy_r : std_logic := '0';
     signal gfx_clear_addr_r : natural range 0 to BMP_WORDS - 1 := 0;
+    -- port-B hold after any GFX register access, so GFX_DATA
+    -- readback stays valid while the text FSM is frozen out
+    signal gfx_hold_r : natural range 0 to 31 := 0;
 
     -- scanout position counters for the current fetch pixel
     -- (hcnt, vcnt): bitmap column/row and the x3 sub-pixel phase
@@ -748,16 +790,33 @@ begin
         to_unsigned(gfx_scroll_y_r, 16));
     GFX_FRAME_RDATA <= std_logic_vector(gfx_frame_r);
 
-    -- framebuffer port B: CPU access, borrowed by clear FSM
+    -- Framebuffer port B arbitration. Priority: clear FSM,
+    -- then CPU GFX_DATA write, then the text FSM (cell
+    -- overlay, text mode only), else CPU GFX read address
+    -- (continuous, so readback is valid while BUSY='0').
+    -- gfx_steal freezes the text FSM for a cycle it would
+    -- otherwise have used port B; it retries next cycle.
     fb_b_addr <= gfx_clear_addr_r when gfx_clear_busy_r = '1'
+                 else gfx_addr_r when GFX_DATA_WE = '1'
+                 else gfx_addr_r when gfx_hold_r > 0
+                 else CELL_BASE + ram_b_addr
+                      when fsm /= IDLE and gfx_enable_r = '0'
                  else gfx_addr_r;
     fb_b_wdata <= (others => '0') when gfx_clear_busy_r = '1'
-                  else GFX_DATA_WDATA;
-    fb_b_we <= RESET_N and (gfx_clear_busy_r or GFX_DATA_WE);
+                  else GFX_DATA_WDATA when GFX_DATA_WE = '1'
+                  else ram_b_wdata;
+    -- text write only when it actually owns port B: during a
+    -- GFX hold the address mux points at gfx_addr_r, and an
+    -- ungated ram_b_we would write the cell word there
+    fb_b_we <= RESET_N and (gfx_clear_busy_r or GFX_DATA_WE or
+               (ram_b_we and not gfx_enable_r and
+                not gfx_steal));
+    ram_b_data <= fb_b_data;
 
     -- scanout fetch address: scrolled column/row with wrap
     process(hcnt, vcnt, bmp_col, bmp_row,
-            gfx_scroll_x_r, gfx_scroll_y_r)
+            gfx_scroll_x_r, gfx_scroll_y_r,
+            DBG_REQ, DBG_ADDR, gfx_enable_r, ram_a_addr)
         variable sx : natural range 0 to 2 * BMP_W - 2;
         variable sy : natural range 0 to 2 * BMP_H - 2;
     begin
@@ -771,7 +830,19 @@ begin
         end if;
         bmp_sx <= sx;
         bmp_sy <= sy;
-        fb_a_addr <= sy * BMP_ROW_W + sx / 4;
+        -- port A: bitmap scanout, text cell fetch, or debug
+        if DBG_REQ = '1' then
+            if to_integer(unsigned(DBG_ADDR)) > 1999 then
+                fb_a_addr <= CELL_BASE + 1999;
+            else
+                fb_a_addr <= CELL_BASE +
+                    to_integer(unsigned(DBG_ADDR));
+            end if;
+        elsif gfx_enable_r = '1' then
+            fb_a_addr <= sy * BMP_ROW_W + sx / 4;
+        else
+            fb_a_addr <= CELL_BASE + ram_a_addr;
+        end if;
         if hcnt >= BMP_X_OFF and hcnt < BMP_X_OFF + 3 * BMP_W and
            vcnt < V_ACTIVE then
             bmp_in <= '1';
@@ -787,7 +858,11 @@ begin
         variable idx : natural range 0 to 1999;
     begin
         if DBG_REQ = '1' then
-            ram_a_addr <= to_integer(unsigned(DBG_ADDR)) / 4;
+            if to_integer(unsigned(DBG_ADDR)) > 1999 then
+                ram_a_addr <= 1999;
+            else
+                ram_a_addr <= to_integer(unsigned(DBG_ADDR));
+            end if;
         else
             if hcnt >= X_OFF and hcnt < X_OFF + 640 and
                vcnt >= Y_OFF and vcnt < Y_OFF + 400 then
@@ -796,7 +871,7 @@ begin
             else
                 idx := 0;
             end if;
-            ram_a_addr <= idx / 4;
+            ram_a_addr <= idx;
         end if;
     end process;
 
@@ -805,9 +880,9 @@ begin
         case fsm is
             when EXEC | PUT_WR | PUT_COMMIT =>
                 ram_b_addr <= to_integer(
-                    unsigned(op_r(29 downto 19))) / 4;
+                    unsigned(op_r(29 downto 19)));
             when SCROLL_RD =>
-                ram_b_addr <= fsm_addr + 20;
+                ram_b_addr <= fsm_addr + 80;
             when others =>
                 ram_b_addr <= fsm_addr;
         end case;
@@ -819,9 +894,24 @@ begin
         end if;
     end process;
 
-    q_wr_en <= push_c when (q_count < 256 or
-                            (fsm = IDLE and q_count > 0))
-               else '0';
+    -- GFX port-B steal: text FSM freezes this cycle
+    gfx_steal <= '1' when gfx_clear_busy_r = '1' or
+                 GFX_DATA_WE = '1' or gfx_hold_r > 0 else '0';
+
+    q_wr_en <= push_c when q_count < 256 else '0';
+
+    -- Queue RAM: synchronous read at head, write at tail.
+    -- Read-old on a same-address push/pop cannot happen:
+    -- pushes to a full queue are dropped above.
+    process(CLK)
+    begin
+        if rising_edge(CLK) then
+            if q_wr_en = '1' then
+                queue_mem(to_integer(q_tail)) <= entry_c;
+            end if;
+            q_rdata <= queue_mem(to_integer(q_head));
+        end if;
+    end process;
 
     -- putc / screen-control decode, combinational so the queue
     -- RAM write port is a clean synchronous-RAM shape. Cursor and
@@ -891,42 +981,19 @@ begin
         end if;
     end process;
 
-    -- cell RAM ports (synchronous read both ports)
-    process(CLK)
-    begin
-        if rising_edge(CLK) then
-            ram_a_data <= cell_ram3(ram_a_addr) &
-                          cell_ram2(ram_a_addr) &
-                          cell_ram1(ram_a_addr) &
-                          cell_ram0(ram_a_addr);
-            if ram_b_we = '1' then
-                cell_ram0(ram_b_addr) <= ram_b_wdata(15 downto 0);
-                cell_ram1(ram_b_addr) <= ram_b_wdata(31 downto 16);
-                cell_ram2(ram_b_addr) <= ram_b_wdata(47 downto 32);
-                cell_ram3(ram_b_addr) <= ram_b_wdata(63 downto 48);
-            end if;
-            ram_b_data <= cell_ram3(ram_b_addr) &
-                          cell_ram2(ram_b_addr) &
-                          cell_ram1(ram_b_addr) &
-                          cell_ram0(ram_b_addr);
-            if q_wr_en = '1' then
-                queue_ram(to_integer(q_tail)) <= entry_c;
-            end if;
-            q_rdata <= queue_ram(to_integer(q_head));
-            -- framebuffer: port A scanout read, port B CPU /
-            -- clear read-write (read-old on a same-address
-            -- write; the address auto-increments after a data
-            -- write, so readback goes via a fresh GFX_ADDR)
-            fb_a_data <= fb_ram1(fb_a_addr) &
-                         fb_ram0(fb_a_addr);
-            if fb_b_we = '1' then
-                fb_ram0(fb_b_addr) <= fb_b_wdata(7 downto 0);
-                fb_ram1(fb_b_addr) <= fb_b_wdata(15 downto 8);
-            end if;
-            fb_b_data <= fb_ram1(fb_b_addr) &
-                         fb_ram0(fb_b_addr);
-        end if;
-    end process;
+    -- Framebuffer/cell-overlay RAM (see header). Port A data
+    -- is bitmap scanout in bitmap mode and the fetched text
+    -- cell (or debug cell) in text mode.
+    framebuffer : entity work.f00_dp_ram16
+        generic map (
+            DEPTH => BMP_WORDS, INIT_VALUE => x"0000",
+            USE_GOWIN_PRIMITIVES => USE_GOWIN_PRIMITIVES)
+        port map (
+            CLK => CLK,
+            A_ADDR => fb_a_addr, A_RDATA => fb_a_data,
+            B_ADDR => fb_b_addr, B_WDATA => fb_b_wdata,
+            B_WE => fb_b_we, B_RDATA => fb_b_data);
+    ram_a_data <= fb_a_data;
 
     ------------------------------------------------------------------
     -- Bitmap registers + clear FSM. Simultaneous writes to
@@ -946,6 +1013,9 @@ begin
             gfx_frame_r <= (others => '0');
             gfx_clear_busy_r <= '0';
             gfx_clear_addr_r <= 0;
+            fb_dirty_r <= '0';
+            cell_clear_req_r <= '0';
+            gfx_hold_r <= 0;
         elsif rising_edge(CLK) then
             -- frame counter: increments on the transition into
             -- (0,0); an explicit clear in the same cycle wins
@@ -966,8 +1036,32 @@ begin
                 end if;
             end if;
 
+            -- framebuffer writes destroy the overlaid text
+            -- screen; leaving bitmap mode then requests a
+            -- text clear (see header)
+            if GFX_DATA_WE = '1' and gfx_clear_busy_r = '0' then
+                fb_dirty_r <= '1';
+            end if;
+            if gfx_clear_busy_r = '1' then
+                fb_dirty_r <= '1';
+            end if;
+            if cell_clear_ack = '1' then
+                cell_clear_req_r <= '0';
+            end if;
+            if GFX_CTRL_WE = '1' or GFX_ADDR_WE = '1' or
+               GFX_DATA_WE = '1' or GFX_DATA_RE = '1' then
+                gfx_hold_r <= 31;
+            elsif gfx_hold_r > 0 then
+                gfx_hold_r <= gfx_hold_r - 1;
+            end if;
             if GFX_CTRL_WE = '1' then
                 gfx_enable_r <= GFX_CTRL_WDATA(0);
+                if gfx_enable_r = '1' and
+                   GFX_CTRL_WDATA(0) = '0' and
+                   fb_dirty_r = '1' then
+                    cell_clear_req_r <= '1';
+                    fb_dirty_r <= '0';
+                end if;
                 if GFX_CTRL_WDATA(2) = '1' then
                     gfx_scroll_x_r <= 0;
                     gfx_scroll_y_r <= 0;
@@ -1023,12 +1117,14 @@ begin
     end process;
 
     ------------------------------------------------------------------
-    -- CPU-side registers + queue push + operation FSM
-    ------------------------------------------------------------------
+    -- CPU-side registers + queue push + operation FSM.
+    -- The FSM holds while bitmap mode is on (cell overlay is
+    -- framebuffer then) and freezes for a cycle when a GFX
+    -- write / framebuffer clear steals port B.
+    cell_clear_ack <= '1' when fsm = IDLE and
+                      cell_clear_req_r = '1' and
+                      gfx_enable_r = '0' else '0';
     process(CLK, RESET_N)
-        variable cell16 : std_logic_vector(15 downto 0);
-        variable word : std_logic_vector(63 downto 0);
-        variable lane : natural range 0 to 3;
     begin
         if RESET_N = '0' then
             cursor_r <= 0;
@@ -1037,8 +1133,17 @@ begin
             q_tail <= (others => '0');
             q_count <= 0;
             overflow_r <= '0';
-            fsm <= IDLE;
             fsm_addr <= 0;
+            blank_word <= x"0720";
+            ram_b_wdata <= x"0720";
+            if boot_clear_done_r = '0' then
+                -- framebuffer init is zero, not blank cells:
+                -- clear the overlay once at configuration.
+                -- Later resets preserve the screen.
+                fsm <= CLEAR_WR;
+            else
+                fsm <= IDLE;
+            end if;
         elsif rising_edge(CLK) then
             if ATTR_WE = '1' then
                 attr_r <= ATTR_WDATA;
@@ -1053,12 +1158,22 @@ begin
                 cursor_r <= cursor_next_c;
             end if;
 
-            -- queue push/pop accounting (FSM pops in IDLE; the
-            -- RAM write itself is in the RAM process via q_wr_en)
-            if push_c = '1' and fsm = IDLE and q_count > 0 then
-                q_tail <= q_tail + 1;
-                q_head <= q_head + 1;
-                -- count unchanged
+            -- queue push/pop accounting (FSM pops in IDLE,
+            -- text mode, no pending overlay clear; the RAM
+            -- write itself is via q_wr_en). Pushes to a full
+            -- queue drop even when a pop frees a slot that
+            -- cycle (see queue declaration).
+            if push_c = '1' and fsm = IDLE and q_count > 0 and
+               gfx_enable_r = '0' and cell_clear_req_r = '0' then
+                if q_count < 256 then
+                    q_tail <= q_tail + 1;
+                    q_head <= q_head + 1;
+                    -- count unchanged
+                else
+                    q_head <= q_head + 1;
+                    q_count <= q_count - 1;
+                    overflow_r <= '1';
+                end if;
             elsif push_c = '1' then
                 if q_count < 256 then
                     q_tail <= q_tail + 1;
@@ -1066,7 +1181,9 @@ begin
                 else
                     overflow_r <= '1';  -- operation dropped
                 end if;
-            elsif fsm = IDLE and q_count > 0 then
+            elsif fsm = IDLE and q_count > 0 and
+                  gfx_enable_r = '0' and
+                  cell_clear_req_r = '0' then
                 q_head <= q_head + 1;
                 q_count <= q_count - 1;
             end if;
@@ -1076,83 +1193,90 @@ begin
             -- read of q_head, valid while IDLE with q_count > 0
             -- (head only moves when an operation is taken).
             ------------------------------------------------------
+            if gfx_enable_r = '0' then
             case fsm is
                 when IDLE =>
-                    if q_count > 0 then
+                    if cell_clear_req_r = '1' then
+                        fsm_addr <= 0;
+                        blank_word <= attr_r & x"20";
+                        ram_b_wdata <= attr_r & x"20";
+                        fsm <= CLEAR_WR;
+                    elsif q_count > 0 then
                         fsm <= QFETCH;
                     end if;
                 when QFETCH =>
                     -- q_rdata now holds the popped entry
-                    if true then
-                        op_r <= q_rdata;
-                        blank_word <=
-                            (q_rdata(18 downto 11) & x"20") &
-                            (q_rdata(18 downto 11) & x"20") &
-                            (q_rdata(18 downto 11) & x"20") &
-                            (q_rdata(18 downto 11) & x"20");
-                        fsm <= EXEC;
-                    end if;
+                    op_r <= q_rdata;
+                    blank_word <= q_rdata(18 downto 11) & x"20";
+                    fsm <= EXEC;
                 when EXEC =>
-                    case op_r(31 downto 30) is
-                        when "00" | "01" =>  -- put [then scroll]
-                            -- ram_b_addr already presents the word
-                            fsm <= PUT_WR;
-                        when "10" =>         -- scroll
-                            fsm_addr <= 0;
-                            ram_b_wdata <= blank_word;
-                            fsm <= SCROLL_RD;
-                        when others =>       -- clear
-                            fsm_addr <= 0;
-                            ram_b_wdata <= blank_word;
-                            fsm <= CLEAR_WR;
-                    end case;
+                    if gfx_steal = '0' then
+                        case op_r(31 downto 30) is
+                            when "00" | "01" =>  -- put [then scroll]
+                                ram_b_wdata <=
+                                    op_r(18 downto 11) &
+                                    op_r(10 downto 3);
+                                fsm <= PUT_COMMIT;
+                            when "10" =>         -- scroll
+                                fsm_addr <= 0;
+                                fsm <= SCROLL_RD;
+                            when others =>       -- clear
+                                fsm_addr <= 0;
+                                ram_b_wdata <= blank_word;
+                                fsm <= CLEAR_WR;
+                        end case;
+                    end if;
                 when PUT_WR =>
-                    -- ram_b_data now holds the packed word
-                    word := ram_b_data;
-                    lane := to_integer(
-                        unsigned(op_r(29 downto 19))) mod 4;
-                    cell16 := op_r(18 downto 11) &
-                              op_r(10 downto 3);
-                    word(lane * 16 + 15 downto lane * 16) := cell16;
-                    ram_b_wdata <= word;
-                    fsm <= PUT_COMMIT;
+                    fsm <= PUT_COMMIT;  -- unused, kept for enum
                 when PUT_COMMIT =>
-                    if op_r(31 downto 30) = "01" then
-                        fsm_addr <= 0;
-                        fsm <= SCROLL_RD;
-                    else
-                        fsm <= IDLE;
+                    if gfx_steal = '0' then
+                        if op_r(31 downto 30) = "01" then
+                            fsm_addr <= 0;
+                            fsm <= SCROLL_RD;
+                        else
+                            fsm <= IDLE;
+                        end if;
                     end if;
                 when SCROLL_RD =>
-                    -- ram_b_addr presents fsm_addr + 20 (one row)
-                    fsm <= SCROLL_WR;
+                    -- ram_b_addr presents fsm_addr + 80 (one row)
+                    if gfx_steal = '0' then
+                        fsm <= SCROLL_WR;
+                    end if;
                 when SCROLL_WR =>
                     ram_b_wdata <= ram_b_data;
                     fsm <= SCROLL_COMMIT;
                 when SCROLL_COMMIT =>
-                    if fsm_addr = 479 then
-                        fsm_addr <= 480;
-                        ram_b_wdata <= blank_word;
-                        fsm <= SCROLL_BLANK;
-                    else
-                        fsm_addr <= fsm_addr + 1;
-                        fsm <= SCROLL_RD;
+                    if gfx_steal = '0' then
+                        if fsm_addr = 1919 then
+                            fsm_addr <= 1920;
+                            ram_b_wdata <= blank_word;
+                            fsm <= SCROLL_BLANK;
+                        else
+                            fsm_addr <= fsm_addr + 1;
+                            fsm <= SCROLL_RD;
+                        end if;
                     end if;
                 when SCROLL_BLANK =>
                     ram_b_wdata <= blank_word;
-                    if fsm_addr = 499 then
-                        fsm <= IDLE;
-                    else
-                        fsm_addr <= fsm_addr + 1;
+                    if gfx_steal = '0' then
+                        if fsm_addr = 1999 then
+                            fsm <= IDLE;
+                        else
+                            fsm_addr <= fsm_addr + 1;
+                        end if;
                     end if;
                 when CLEAR_WR =>
                     ram_b_wdata <= blank_word;
-                    if fsm_addr = 499 then
-                        fsm <= IDLE;
-                    else
-                        fsm_addr <= fsm_addr + 1;
+                    if gfx_steal = '0' then
+                        if fsm_addr = 1999 then
+                            boot_clear_done_r <= '1';
+                            fsm <= IDLE;
+                        else
+                            fsm_addr <= fsm_addr + 1;
+                        end if;
                     end if;
             end case;
+            end if;
         end if;
     end process;
 
@@ -1238,7 +1362,6 @@ begin
                 cell_idx := 0;
             end if;
             if DBG_REQ = '1' then
-                dbg_lane <= to_integer(unsigned(DBG_ADDR)) mod 4;
                 dbg_pending <= '1';
             else
                 dbg_pending <= '0';
@@ -1248,7 +1371,6 @@ begin
             p1_bmp_nibble <= bmp_sx mod 4;
             p1_in_bmp <= bmp_in;
             p1_bmp_en <= gfx_enable_r;
-            p1_lane <= cell_idx mod 4;
             if in_text then
                 p1_charx <= (hcnt - X_OFF) mod 8;
                 p1_row <= (vcnt - Y_OFF) mod 16;
@@ -1281,11 +1403,9 @@ begin
             end if;
 
             -- stage 1: cell data arrived; start font fetch
-            cell := ram_a_data(p1_lane * 16 + 15 downto
-                               p1_lane * 16);
+            cell := ram_a_data;
             if dbg_pending = '1' then
-                DBG_DATA <= ram_a_data(dbg_lane * 16 + 15 downto
-                                       dbg_lane * 16);
+                DBG_DATA <= ram_a_data;
             end if;
             font_data <= FONT(glyph_index(cell(7 downto 0)) * 16 +
                               p1_row);

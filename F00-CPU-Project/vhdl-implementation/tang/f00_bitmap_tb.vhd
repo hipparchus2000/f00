@@ -39,6 +39,14 @@ architecture sim of f00_bitmap_tb is
     signal gfx_pal_idx_we, gfx_pal_data_we : std_logic := '0';
     signal gfx_scroll_x_we, gfx_scroll_y_we, gfx_frame_we :
         std_logic := '0';
+    signal putc_we : std_logic := '0';
+    signal putc_data : std_logic_vector(7 downto 0) :=
+        (others => '0');
+    signal vid_busy : std_logic;
+    signal dbg_addr : std_logic_vector(10 downto 0) :=
+        (others => '0');
+    signal dbg_req : std_logic := '0';
+    signal dbg_data : std_logic_vector(15 downto 0);
     signal gfx_wdata : std_logic_vector(15 downto 0) :=
         (others => '0');
     signal gfx_ctrl_rd, gfx_addr_rd, gfx_data_rd :
@@ -96,16 +104,16 @@ begin
 
     dut : entity work.f00_video_text
         port map (CLK => clk, RESET_N => reset_n,
-                  PUTC_WE => '0', PUTC_DATA => (others => '0'),
+                  PUTC_WE => putc_we, PUTC_DATA => putc_data,
                   CURSOR_WE => '0',
                   CURSOR_WDATA => (others => '0'),
                   CURSOR_RDATA => open,
                   CTRL_WE => '0', CTRL_WDATA => (others => '0'),
                   ATTR_WE => '0', ATTR_WDATA => (others => '0'),
                   ATTR_RDATA => open,
-                  BUSY => open, OVERFLOW => open,
-                  DBG_ADDR => (others => '0'), DBG_REQ => '0',
-                  DBG_DATA => open,
+                  BUSY => vid_busy, OVERFLOW => open,
+                  DBG_ADDR => dbg_addr, DBG_REQ => dbg_req,
+                  DBG_DATA => dbg_data,
                   TMDS_R => tmds_r, TMDS_G => tmds_g,
                   TMDS_B => tmds_b,
                   HSYNC => hsync, VSYNC => vsync, DE => de,
@@ -244,6 +252,41 @@ begin
             tick(1);
             we <= '0';
             tick(1);
+        end procedure;
+
+        procedure wait_idle is
+            variable guard : natural := 0;
+        begin
+            while vid_busy = '1' and guard < 100000 loop
+                tick(1);
+                guard := guard + 1;
+            end loop;
+            check(vid_busy = '0', "video queue did not drain");
+            tick(2);
+        end procedure;
+
+        procedure putc(v : std_logic_vector(7 downto 0)) is
+        begin
+            putc_data <= v;
+            putc_we <= '1';
+            tick(1);
+            putc_we <= '0';
+            tick(1);
+        end procedure;
+
+        procedure check_cell(idx : natural;
+                             expect : std_logic_vector(15 downto 0);
+                             msg : string) is
+        begin
+            dbg_addr <= std_logic_vector(to_unsigned(idx, 11));
+            dbg_req <= '1';
+            tick(1);
+            dbg_req <= '0';
+            tick(2);
+            check(dbg_data = expect,
+                  msg & " cell " & integer'image(idx) & " got " &
+                  to_hstring(dbg_data) & " want " &
+                  to_hstring(expect));
         end procedure;
 
         procedure wait_vsync_low is
@@ -454,6 +497,32 @@ begin
         check_px(0, 0, x"101018", "text border");
         check_px(41, 41, x"000000", "text cell background");
         check_px(41, 54, x"AAAAAA", "text cursor underline");
+
+        ----------------------------------------------------------
+        -- Cell/framebuffer overlay: bitmap writes destroy the
+        -- text screen (cleared on return), putc during bitmap
+        -- is held and replayed after the clear, and a bitmap
+        -- peek with no framebuffer writes preserves text.
+        ----------------------------------------------------------
+        wait_idle;
+        putc(x"41");  -- 'A' at cell 0
+        wait_idle;
+        check_cell(0, x"0741", "overlay A written");
+        gfx_write(gfx_ctrl_we, x"0001");  -- bitmap on
+        gfx_write(gfx_addr_we, x"0000");
+        gfx_write(gfx_data_we, x"3210");  -- destroys text
+        putc(x"42");  -- 'B' held while bitmap on
+        tick(10);
+        check(vid_busy = '1', "putc held during bitmap");
+        gfx_write(gfx_ctrl_we, x"0000");  -- bitmap off: clear
+        wait_idle;
+        check_cell(0, x"0720", "overlay text cleared");
+        check_cell(1, x"0742", "overlay held putc replayed");
+        gfx_write(gfx_ctrl_we, x"0001");  -- peek, no FB write
+        tick(10);
+        gfx_write(gfx_ctrl_we, x"0000");
+        wait_idle;
+        check_cell(1, x"0742", "overlay peek preserves text");
 
         ----------------------------------------------------------
         -- SoC level: CPU program over the MMIO decode

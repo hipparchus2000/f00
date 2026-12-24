@@ -55,7 +55,11 @@
 -- (135 MHz TMDS serialiser clock, 81 MHz PSRAM memory clock),
 -- OSER10 serialisers and ELVDS_OBUF differential buffers -- are
 -- behind the USE_GOWIN_PRIMITIVES generic with simulation models
--- in the other branch. The Gowin branch declarations are written
+-- in the other branch; the same generic (passed down through
+-- f00_tang_soc) selects explicit Gowin DPB primitives for every
+-- dual-port RAM (f00_dp_ram16 in tang/f00_dp_ram.vhd), because
+-- Gowin inference mapped none of them to BSRAM. The Gowin
+-- branch declarations are written
 -- from Gowin primitive documentation but are UNVERIFIED against
 -- the installed IDE libraries; generating the PLLs with the IP
 -- Core Generator and reconciling the wrappers is a bring-up step.
@@ -71,7 +75,8 @@ use work.f00_boot_init.all;
 entity f00_tang_ram is
     generic (
         WORDS       : natural := 16384;
-        BOOT_ENABLE : boolean := true
+        BOOT_ENABLE : boolean := true;
+        USE_GOWIN_PRIMITIVES : boolean := false
     );
     port (
         CLK     : in  std_logic;
@@ -97,49 +102,40 @@ architecture rtl of f00_tang_ram is
     end function;
     constant AW : natural := clog2(WORDS);
 
-    type mem_t is array (0 to WORDS - 1)
-        of std_logic_vector(15 downto 0);
-
-    -- Sparse DOS boot image (stub + boot ROM code/data) from
-    -- the generated f00_boot_init package; words not listed
-    -- (including the reserved boot buffers/stack) init to zero.
-    -- Entries at or above WORDS are dropped, so a smaller RAM
-    -- generic truncates the image rather than failing -- the
-    -- boot ROM needs WORDS = 16384 to actually run.
-    function init_mem return mem_t is
-        variable m : mem_t := (others => (others => '0'));
-    begin
-        if BOOT_ENABLE then
-            for i in F00_BOOT_INIT_WORDS'range loop
-                if F00_BOOT_INIT_WORDS(i).addr < WORDS then
-                    m(F00_BOOT_INIT_WORDS(i).addr) :=
-                        F00_BOOT_INIT_WORDS(i).data;
-                end if;
-            end loop;
-        end if;
-        return m;
-    end function;
-
-    signal mem : mem_t := init_mem;
+    signal a_addr_n : natural range 0 to WORDS - 1 := 0;
+    signal b_addr_n : natural range 0 to WORDS - 1 := 0;
 begin
     -- synthesis translate_off
-    assert WORDS = 2 ** AW
-        report "f00_tang_ram: WORDS must be a power of two"
+    assert WORDS = 2 ** AW and WORDS >= 2
+        report "f00_tang_ram: WORDS must be a power of two >= 2"
         severity failure;
     -- synthesis translate_on
-    process(CLK)
-    begin
-        if rising_edge(CLK) then
-            if B_WE = '1' then
-                mem(to_integer(unsigned(B_ADDR(AW - 1 downto 0)))) <=
-                    B_WDATA;
-            end if;
-            A_RDATA <= mem(to_integer(unsigned(
-                A_ADDR(AW - 1 downto 0))));
-            B_RDATA <= mem(to_integer(unsigned(
-                B_ADDR(AW - 1 downto 0))));
-        end if;
-    end process;
+
+    -- Addresses wrap modulo WORDS (low AW bits), as before.
+    a_addr_n <= to_integer(unsigned(A_ADDR(AW - 1 downto 0)));
+    b_addr_n <= to_integer(unsigned(B_ADDR(AW - 1 downto 0)));
+
+    -- One f00_dp_ram16: WORDS/1024 explicit DPB blocks on the
+    -- board (16 at WORDS=16384), boot image in the INIT_RAM
+    -- generics when BOOT_ENABLE (sparse f00_boot_init package;
+    -- entries at or above WORDS are dropped, so a smaller
+    -- WORDS truncates the image rather than failing -- the
+    -- boot ROM needs WORDS = 16384 to actually run).
+    -- Fetch-vs-store same-address collision: the collision
+    -- cycle's A_RDATA is discarded by the CPU (the next
+    -- instruction address is presented in IFETCH1 and latched
+    -- in IFETCH2 from a fresh read), so the DPB's
+    -- not-guaranteed same-address behaviour cannot corrupt
+    -- execution; simulation is read-old. See f00_dp_ram.vhd.
+    ram : entity work.f00_dp_ram16
+        generic map (
+            DEPTH => WORDS, INIT_BOOT => BOOT_ENABLE,
+            USE_GOWIN_PRIMITIVES => USE_GOWIN_PRIMITIVES)
+        port map (
+            CLK => CLK,
+            A_ADDR => a_addr_n, A_RDATA => A_RDATA,
+            B_ADDR => b_addr_n, B_WDATA => B_WDATA,
+            B_WE => B_WE, B_RDATA => B_RDATA);
 end architecture rtl;
 
 library IEEE;
@@ -154,8 +150,17 @@ entity f00_tang_soc is
         SD_INIT_DIV : natural := 34;
         SD_RUN_DIV  : natural := 2;
         BOOT_ENABLE : boolean := true;
+        -- true: explicit Gowin DPB RAMs (board); false:
+        -- behavioural RAMs (simulation default). The board
+        -- top passes its USE_GOWIN_PRIMITIVES down.
+        USE_GOWIN_PRIMITIVES : boolean := false;
         PSRAM_GOWIN_IP : boolean := false;
         PSRAM_BEHAV_WORDS : natural := 8192;
+        -- false stubs the PSRAM window (reads 0, writes
+        -- ignored, never busy): Gowin fit trial only, where
+        -- the behavioural RAM would eat BSRAM blocks and the
+        -- IP is not generated. Board builds keep it true.
+        PSRAM_ENABLE : boolean := true;
         -- false stubs video/AY/HDMI-audio (boot testbench:
         -- GHDL simulation speed; hardware always true)
         VIDEO_ENABLE : boolean := true
@@ -362,7 +367,9 @@ begin
             DEBUG_REG_DATA => DEBUG_REG_DATA);
 
     ram : entity work.f00_tang_ram
-        generic map (WORDS => RAM_WORDS, BOOT_ENABLE => BOOT_ENABLE)
+        generic map (WORDS => RAM_WORDS, BOOT_ENABLE => BOOT_ENABLE,
+                     USE_GOWIN_PRIMITIVES =>
+                         USE_GOWIN_PRIMITIVES)
         port map (
             CLK => CLK,
             A_ADDR => imem_addr, A_RDATA => imem_data,
@@ -466,6 +473,8 @@ begin
     ----------------------------------------------------------------
     gen_video : if VIDEO_ENABLE generate
     video : entity work.f00_video_text
+        generic map (USE_GOWIN_PRIMITIVES =>
+                         USE_GOWIN_PRIMITIVES)
         port map (
             CLK => CLK, RESET_N => RESET_N,
             PUTC_WE => vid_putc_we,
@@ -566,9 +575,24 @@ begin
             CLEAR => kb_clear,
             FRAME_ERROR => open, ERROR_STICKY => open);
 
-    gen_psram_behav : if not PSRAM_GOWIN_IP generate
+    gen_psram_stub : if not PSRAM_ENABLE generate
+        psram_rdata <= (others => '0');
+        psram_busy <= '0';
+        psram_done <= psram_req;
+        psram_init_done <= '1';
+        O_psram_ck <= (others => '0');
+        O_psram_ck_n <= (others => '1');
+        O_psram_cs_n <= (others => '1');
+        O_psram_reset_n <= (others => '0');
+        IO_psram_dq <= (others => 'Z');
+        IO_psram_rwds <= (others => 'Z');
+    end generate;
+    gen_psram_behav : if PSRAM_ENABLE and
+                          not PSRAM_GOWIN_IP generate
         psram : entity work.f00_psram(behavioural)
-            generic map (BEHAV_WORDS => PSRAM_BEHAV_WORDS)
+            generic map (BEHAV_WORDS => PSRAM_BEHAV_WORDS,
+                         USE_GOWIN_PRIMITIVES =>
+                             USE_GOWIN_PRIMITIVES)
             port map (
                 CLK => CLK, RESET_N => RESET_N,
                 REQ => psram_req,
@@ -587,9 +611,11 @@ begin
                 IO_psram_dq => IO_psram_dq,
                 IO_psram_rwds => IO_psram_rwds);
     end generate;
-    gen_psram_ip : if PSRAM_GOWIN_IP generate
+    gen_psram_ip : if PSRAM_ENABLE and PSRAM_GOWIN_IP generate
         psram : entity work.f00_psram(gowin_ip)
-            generic map (BEHAV_WORDS => PSRAM_BEHAV_WORDS)
+            generic map (BEHAV_WORDS => PSRAM_BEHAV_WORDS,
+                         USE_GOWIN_PRIMITIVES =>
+                             USE_GOWIN_PRIMITIVES)
             port map (
                 CLK => CLK, RESET_N => RESET_N,
                 REQ => psram_req,
@@ -1030,6 +1056,7 @@ entity f00_tang_top is
     generic (
         USE_GOWIN_PRIMITIVES : boolean := true;
         PSRAM_GOWIN_IP : boolean := true;
+        PSRAM_ENABLE : boolean := true;
         RAM_WORDS : natural := 16384;
         DEBOUNCE_CYCLES : natural := 270_000  -- 10 ms at 27 MHz
     );
@@ -1113,7 +1140,10 @@ begin
 
     soc : entity work.f00_tang_soc
         generic map (RAM_WORDS => RAM_WORDS,
-                     PSRAM_GOWIN_IP => PSRAM_GOWIN_IP)
+                     USE_GOWIN_PRIMITIVES =>
+                         USE_GOWIN_PRIMITIVES,
+                     PSRAM_GOWIN_IP => PSRAM_GOWIN_IP,
+                     PSRAM_ENABLE => PSRAM_ENABLE)
         port map (
             CLK => CLK27, RESET_N => reset_n,
             INTERRUPT => interrupt_pulse, INT_ACK => int_ack,

@@ -1124,7 +1124,7 @@ begin
     cell_clear_ack <= '1' when fsm = IDLE and
                       cell_clear_req_r = '1' and
                       gfx_enable_r = '0' else '0';
-    process(CLK, RESET_N)
+    process(CLK, RESET_N, boot_clear_done_r)
     begin
         if RESET_N = '0' then
             cursor_r <= 0;

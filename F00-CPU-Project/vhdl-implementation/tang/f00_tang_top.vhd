@@ -792,8 +792,9 @@ end entity f00_tang_clocks;
 architecture rtl of f00_tang_clocks is
 begin
     gen_gowin : if USE_GOWIN_PLL generate
-        -- UNVERIFIED declaration: reconcile with the Gowin IDE
-        -- primitive library / IP-generated wrapper at bring-up.
+        -- Declaration reconciled with Gowin Education 1.9.11.03
+        -- 24 Dec 2026: this version's rPLL has no
+        -- CLKOUTD3_FT_DIR generic (EX4677).
         component rPLL is
             generic (
                 DEVICE        : string  := "GW1NR-9C";
@@ -805,7 +806,6 @@ begin
                 DUTYDA_SEL    : string  := "1000";
                 CLKOUT_FT_DIR : bit     := '1';
                 CLKOUTP_FT_DIR : bit    := '1';
-                CLKOUTD3_FT_DIR : bit   := '1';
                 DYN_SDIV_SEL  : integer := 2;
                 CLKFB_SEL     : string  := "internal";
                 CLKOUT_BYPASS : string  := "false";

@@ -535,10 +535,15 @@ architecture rtl of f00_video_text is
     -- packed cell RAM: 500 words x 64 bits, 4 cells per word,
     -- cell = attr(15:8) & char(7:0), lane i at bits 16i+15..16i.
     -- Port A: display/debug read. Port B: FSM read/write.
-    type cell_ram_t is array (0 to 499)
-        of std_logic_vector(63 downto 0);
-    signal cell_ram : cell_ram_t :=
-        (others => x"0720072007200720");
+    -- Split into 16-bit lanes: a single 64-bit array is wider
+    -- than a Gowin BSRAM port and synthesis falls back to
+    -- 32,768 DFFs instead of inferring block RAM.
+    type cell_lane_t is array (0 to 499)
+        of std_logic_vector(15 downto 0);
+    signal cell_ram0 : cell_lane_t := (others => x"0720");
+    signal cell_ram1 : cell_lane_t := (others => x"0720");
+    signal cell_ram2 : cell_lane_t := (others => x"0720");
+    signal cell_ram3 : cell_lane_t := (others => x"0720");
     signal ram_a_addr : natural range 0 to 499 := 0;
     signal ram_a_data : std_logic_vector(63 downto 0) :=
         (others => '0');
@@ -671,9 +676,12 @@ architecture rtl of f00_video_text is
         return r;
     end function;
 
-    type fb_ram_t is array (0 to BMP_WORDS - 1)
-        of std_logic_vector(15 downto 0);
-    signal fb_ram : fb_ram_t := (others => (others => '0'));
+    -- Byte lanes for Gowin BSRAM inference (a single
+    -- 8960x16 array fell back to 262,144 DFFs).
+    type fb_lane_t is array (0 to BMP_WORDS - 1)
+        of std_logic_vector(7 downto 0);
+    signal fb_ram0 : fb_lane_t := (others => (others => '0'));
+    signal fb_ram1 : fb_lane_t := (others => (others => '0'));
     signal fb_a_addr : natural range 0 to BMP_WORDS - 1 := 0;
     signal fb_a_data : std_logic_vector(15 downto 0) :=
         (others => '0');
@@ -887,11 +895,20 @@ begin
     process(CLK)
     begin
         if rising_edge(CLK) then
-            ram_a_data <= cell_ram(ram_a_addr);
+            ram_a_data <= cell_ram3(ram_a_addr) &
+                          cell_ram2(ram_a_addr) &
+                          cell_ram1(ram_a_addr) &
+                          cell_ram0(ram_a_addr);
             if ram_b_we = '1' then
-                cell_ram(ram_b_addr) <= ram_b_wdata;
+                cell_ram0(ram_b_addr) <= ram_b_wdata(15 downto 0);
+                cell_ram1(ram_b_addr) <= ram_b_wdata(31 downto 16);
+                cell_ram2(ram_b_addr) <= ram_b_wdata(47 downto 32);
+                cell_ram3(ram_b_addr) <= ram_b_wdata(63 downto 48);
             end if;
-            ram_b_data <= cell_ram(ram_b_addr);
+            ram_b_data <= cell_ram3(ram_b_addr) &
+                          cell_ram2(ram_b_addr) &
+                          cell_ram1(ram_b_addr) &
+                          cell_ram0(ram_b_addr);
             if q_wr_en = '1' then
                 queue_ram(to_integer(q_tail)) <= entry_c;
             end if;
@@ -900,11 +917,14 @@ begin
             -- clear read-write (read-old on a same-address
             -- write; the address auto-increments after a data
             -- write, so readback goes via a fresh GFX_ADDR)
-            fb_a_data <= fb_ram(fb_a_addr);
+            fb_a_data <= fb_ram1(fb_a_addr) &
+                         fb_ram0(fb_a_addr);
             if fb_b_we = '1' then
-                fb_ram(fb_b_addr) <= fb_b_wdata;
+                fb_ram0(fb_b_addr) <= fb_b_wdata(7 downto 0);
+                fb_ram1(fb_b_addr) <= fb_b_wdata(15 downto 8);
             end if;
-            fb_b_data <= fb_ram(fb_b_addr);
+            fb_b_data <= fb_ram1(fb_b_addr) &
+                         fb_ram0(fb_b_addr);
         end if;
     end process;
 

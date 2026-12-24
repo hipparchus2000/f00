@@ -813,6 +813,35 @@
             color: #000;
             animation: blink 1s infinite;
         }
+
+        /* Unix focus mode (Jeff, 24 Dec 2026): Boot Unix
+           collapses the editor, registers, assembly output,
+           memory and UART panels so only the Unix console
+           (plus the toolbar, for Stop/Reset) is on screen.
+           "Show IDE panels" in the console header brings
+           them back; Boot DOS / Assemble also exit focus. */
+        body.unix-focus .main-container {
+            display: none;
+        }
+
+        body.unix-focus .dos-panel {
+            flex: 1;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+        }
+
+        body.unix-focus .dos-screen {
+            flex: 1;
+            height: auto;
+            min-height: 0;
+            font-size: min(1.9vw, 3.1vh, 24px);
+        }
+
+        .focus-toggle {
+            margin-left: auto;
+            flex: none;
+        }
     </style>
 </head>
 <body>
@@ -943,6 +972,7 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
         <div class="dos-panel-header">
             <strong id="dosPanelTitle">F00 DOS Console (80x25)</strong>
             <span class="hint" id="dosPanelHint">Click the screen and type &mdash; keys go to the PS/2 keyboard queue. Stop halts, Reset reboots from the same disk, Boot DOS starts from a fresh embedded disk.</span>
+            <button class="btn focus-toggle" id="unixFocusBtn" onclick="toggleUnixFocus()" title="Collapse or restore the editor, registers, memory and UART panels" hidden>Show IDE panels</button>
         </div>
         <div class="dos-screen" id="dosScreen" tabindex="0" title="F00 DOS screen - click to focus, then type"><canvas class="gfx-canvas" id="gfxCanvas" width="224" height="160" hidden></canvas><div id="dosText"></div></div>
     </div>
@@ -4379,8 +4409,31 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
                 ? 'F00 Unix Console (80x25)'
                 : 'F00 DOS Console (80x25)';
             if (hint) hint.textContent = unix
-                ? 'Click the screen and type \u2014 keys go to the PS/2 keyboard queue. Stop halts, Reset reboots from the same disk, Boot Unix starts from a fresh embedded disk.'
+                ? 'Click the screen and type \u2014 keys go to the PS/2 keyboard queue. Stop halts, Reset reboots from the same disk, Boot Unix starts from a fresh embedded disk. Login root or jeff, no password.'
                 : 'Click the screen and type \u2014 keys go to the PS/2 keyboard queue. Stop halts, Reset reboots from the same disk, Boot DOS starts from a fresh embedded disk.';
+            const btn = document.getElementById('unixFocusBtn');
+            if (btn) btn.hidden = !unix;
+        }
+
+        // Unix focus mode: collapse every IDE panel (editor,
+        // registers, assembly output, memory, UART) so only
+        // the Unix console fills the page.  The toolbar stays
+        // for Stop/Reset/Boot; the console-header button
+        // toggles the panels back without stopping Unix.
+        function setUnixFocus(on) {
+            document.body.classList.toggle('unix-focus', !!on);
+            const btn = document.getElementById('unixFocusBtn');
+            if (btn) btn.textContent = on
+                ? 'Show IDE panels' : 'Hide IDE panels';
+            if (on) {
+                const screen = document.getElementById('dosScreen');
+                if (screen) screen.focus();
+            }
+        }
+
+        function toggleUnixFocus() {
+            setUnixFocus(
+                !document.body.classList.contains('unix-focus'));
         }
 
         function bootDos(diskImage = null) {
@@ -4388,6 +4441,7 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
             stopSimulator();
             simulator.bootDos(diskImage);
             setConsoleMode(false);
+            setUnixFocus(false);
             document.getElementById('dosPanel').hidden = false;
             const uartElement = document.getElementById('uartOutput');
             if (uartElement) uartElement.textContent = '';
@@ -4406,6 +4460,9 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
             simulator.bootUnix();
             setConsoleMode(true);
             document.getElementById('dosPanel').hidden = false;
+            // Only Unix on screen: collapse editor/registers/
+            // memory/UART panels (toggle in console header).
+            setUnixFocus(true);
             const uartElement = document.getElementById('uartOutput');
             if (uartElement) uartElement.textContent = '';
             renderDosScreen(true);
@@ -4415,6 +4472,7 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
                 // Disk embedded but kernel not built in yet
                 // (tools/build_ide_unix.py warns likewise); do
                 // not run zeroed memory as if it were a kernel.
+                setUnixFocus(false);
                 setStatus('No Unix kernel embedded yet - build ' +
                           'unix/kernel.f00, then run ' +
                           'tools/build_ide_unix.py', 'error');
@@ -5396,6 +5454,7 @@ RESET:	LOADIMM R0,32767	; Virtual UART address
             stopSimulator();
             simulator.dosMode = false;
             simulator.unixMode = false;
+            setUnixFocus(false);
             setStatus('Assembling...', 'warning');
 
             assemblyResult = assembler.assemble(code);

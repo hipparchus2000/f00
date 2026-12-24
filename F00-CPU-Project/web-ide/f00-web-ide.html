@@ -26,17 +26,28 @@
             border-bottom: 1px solid #3e3e42;
             display: flex;
             align-items: center;
-            gap: 20px;
+            flex-wrap: wrap;
+            gap: 10px 20px;
         }
 
         .header h1 {
             color: #007acc;
             font-size: 18px;
+            white-space: nowrap;
         }
 
         .toolbar {
             display: flex;
+            flex: 1 1 auto;
+            flex-wrap: wrap;
+            align-items: center;
             gap: 10px;
+            min-width: 0;
+        }
+
+        .toolbar #filename {
+            max-width: 160px;
+            min-width: 0;
         }
 
         .btn {
@@ -48,6 +59,34 @@
             cursor: pointer;
             font-family: inherit;
             font-size: 12px;
+            white-space: nowrap;
+        }
+
+        @media (max-width: 700px) {
+            .header {
+                padding: 10px;
+            }
+
+            .header h1 {
+                flex-basis: 100%;
+            }
+
+            .main-container {
+                flex-direction: column;
+                overflow-y: auto;
+            }
+
+            .left-panel,
+            .right-panel {
+                width: 100%;
+                min-width: 0;
+                min-height: 320px;
+                flex: none;
+            }
+
+            .resize-handle {
+                display: none;
+            }
         }
 
         .btn:hover {
@@ -803,7 +842,7 @@
             <button class="btn" onclick="stopSimulator()">Stop</button>
             <button class="btn danger" onclick="resetSimulator()">Reset</button>
             <button class="btn" onclick="bootDos()" title="Boot F00 DOS from a fresh embedded 10 MB FAT16 disk image">Boot DOS</button>
-            <button class="btn" onclick="bootUnix()" title="Boot F00 Unix from a fresh embedded 512 KiB V6 disk image (kernel at physical 0)">Boot Unix</button>
+            <button class="btn" id="bootUnixBtn" onclick="bootUnix()" title="Boot F00 Unix from a fresh embedded 512 KiB V6 disk image (kernel at physical 0)">Boot Unix</button>
             <button class="btn" onclick="downloadDiskImage()" title="Download the current DOS or Unix disk image">Download Disk</button>
             <button class="btn" onclick="document.getElementById('diskFileInput').click()" title="Upload a disk image and boot DOS from it (DOS only; Unix boots its embedded disk)">Upload Disk</button>
             <input type="file" id="fileInput" class="file-input" accept=".f00,.asm,.txt" onchange="handleFileLoad(event)">

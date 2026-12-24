@@ -42,10 +42,24 @@ DOS/console contract in `F00-CPU-Project/documentation/DOS.md`.
 The F00 runs on FPGA hardware: a complete VHDL system for the
 Sipeed Tang Nano 9K (Gowin GW1NR-9C) — CPU + unified RAM + SD/TF
 storage + UART + HDMI text/bitmap console with AY sound over HDMI
-audio + PS/2 keyboard + banked 8 MB PSRAM window, DOS booting
-from a raw FAT16 TF card straight to an `A:\>` prompt. The whole
-design is GHDL-simulated and passing, with Gowin build and
-programming scripts ready to go. Start with
+audio + PS/2 keyboard, DOS booting from a raw FAT16 TF card
+straight to an `A:\>` prompt (the banked PSRAM window is stubbed
+in the current trial top).
+
+**Status, 24 December 2026: timing closed, released at 9 MHz.**
+Gowin place-and-route passes on the GW1NR-9 with the CPU clock
+divided by three to 9 MHz: CLK27 Fmax 27.222 MHz against the
+27 MHz constraint, CPUCLK Fmax 11.290 MHz against 9 MHz, setup
+and hold TNS 0.000 with zero violated endpoints. Logic
+7,600/8,640 (88%), BSRAM 26/26. The timing-closed bitstream
+(3,558,476 bytes) and a FAT16 DOS card image are packaged with
+programming, SD-writing and PS/2 wiring instructions (clock pin
+25, data pin 26, level-shifted — never pull up to 5 V into the
+FPGA). All 12 GHDL testbenches pass, including DOS boot from an
+image-backed SD model. Nothing has been programmed yet: the
+Tang Nano 9K board was still in transit, so first run on real
+hardware is the next step. Running the CPU at the full 27 MHz
+is future timing work. Start with
 [`F00-CPU-Project/vhdl-implementation/tang/README.md`](F00-CPU-Project/vhdl-implementation/tang/README.md)
 (architecture, pin sources, Gowin build steps) and
 [`F00-CPU-Project/documentation/TANG-BRINGUP.md`](F00-CPU-Project/documentation/TANG-BRINGUP.md)

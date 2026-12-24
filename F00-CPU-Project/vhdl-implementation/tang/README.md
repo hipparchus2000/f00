@@ -57,11 +57,29 @@ a bitstream was generated** (faster PnR 0/0/0, trial top,
 PSRAM stubbed): logic 7600/8640 (88%), LUT/ALU/ROM16
 6124 (5618/506/0), SSRAM 246, registers 2192/6693,
 BSRAM 26/26, DSP 4/10, `.fs` 3,558,476 bytes, not
-programmed. **Timing FAILED**: CLK27 Fmax 10.185 MHz vs
-27 MHz constraint, 2694 setup-violated endpoints, TNS
--85928.766 ns, hold clean. No timing closure or real
-hardware yet; next is timing (multicycle/gated-CPU-clock
-constraints and/or pipelining the long CLK27 paths). The other
+programmed. **Timing FAILED at 27 MHz CPU**: CLK27 Fmax
+10.185 MHz vs 27 MHz constraint, 2694 setup-violated
+endpoints, TNS -85928.766 ns, hold clean. Worst path
+100.5 ns: IR -> regfile async read -> MMU SSRAM -> RAM
+chunk decode / MMIO mux -> regfile write (LOAD3). Non-CPU
+paths (video/AY/keyboard) had +0.55 ns slack. **Accepted
+caveat (Jeff, 24 Dec 2026): CPU clock divided by 3 to
+9 MHz** (`CPU_CLK_DIV` generic, default 3; gated clock,
+phase counter freezes on PSRAM stall; SoC side-effect
+strobes gated to the CPU edge so MMIO writes/FIFO pops
+fire exactly once). Video/AY/UART/SD stay at 27 MHz.
+`f00_tang.sdc` declares the generated CPUCLK (divide_by
+3, must match the generic) plus 3-cycle multicycle
+crossings both ways, plus a false path from the async
+reset net (reset-release launch paths otherwise dominate
+CLK27 TNS). **Timing CLOSED (repack10, 24 Dec 2026)**:
+CLK27 Fmax 27.222 MHz vs 27 constraint, CPUCLK Fmax
+11.290 MHz vs 9 constraint, setup/hold TNS 0.000, zero
+violated endpoints, bitstream generated, not programmed;
+no real-hardware run yet. Release package (bitstream +
+DOS SD image + PS/2 wiring instructions) prepared
+24 Dec 2026. Pipelining the LOAD path (register MMU/DMEM data)
+is the route back towards a faster CPU clock. The other
 vendor-specific parts (rPLL wrappers, OSER10/ELVDS
 serialisers, PSRAM IP adapter) are written from Gowin
 documentation and marked

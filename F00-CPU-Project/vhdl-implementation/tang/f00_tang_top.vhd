@@ -161,6 +161,15 @@ entity f00_tang_soc is
         -- the behavioural RAM would eat BSRAM blocks and the
         -- IP is not generated. Board builds keep it true.
         PSRAM_ENABLE : boolean := true;
+        -- CPU clock = CLK / CPU_CLK_DIV (27/3 = 9 MHz):
+        -- worst CPU path measured 100.5 ns in Gowin PnR
+        -- 24 Dec 2026, so 27 MHz CPU operation does not
+        -- close timing; /3 gives a 111 ns CPU period.
+        -- f00_tang.sdc divide_by must match this value.
+        -- Accepted caveat for bring-up (Jeff, 24 Dec 2026);
+        -- pipelining the LOAD path is the route back to
+        -- a faster CPU clock.
+        CPU_CLK_DIV : natural := 3;
         -- false stubs video/AY/HDMI-audio (boot testbench:
         -- GHDL simulation speed; hardware always true)
         VIDEO_ENABLE : boolean := true
@@ -219,6 +228,13 @@ architecture rtl of f00_tang_soc is
 
     signal cpu_clk : std_logic;
     signal cpu_clk_en : std_logic := '1';
+    -- CPU clock divide-by-3 (27 MHz -> 9 MHz): worst CPU path
+    -- (IR -> regfile -> MMU -> RAM/MMIO mux -> regfile write)
+    -- measured 100.5 ns in Gowin PnR 24 Dec 2026, so the CPU
+    -- cannot run at the 27 MHz pixel clock; /3 gives 111 ns.
+    -- Video/AY/UART/SD stay at 27 MHz (slack +0.55 ns).
+    signal cpu_phase : natural range 0 to CPU_CLK_DIV - 1 := 0;
+    signal cpu_strobe : std_logic;  -- 1 CLK in 3, at CPU edge
     signal cpu_state : std_logic_vector(7 downto 0);
 
     signal imem_addr, imem_data   : std_logic_vector(15 downto 0);
@@ -326,10 +342,32 @@ begin
     psram_req <= window_access and not served and not req_sent;
     psram_we <= '1' when cpu_state = x"30" else '0';
 
+    -- Phase counter: freezes while PSRAM-stalled so the CPU
+    -- edge is delayed, never dropped or doubled.
+    process(CLK, RESET_N)
+    begin
+        if RESET_N = '0' then
+            cpu_phase <= 0;
+        elsif rising_edge(CLK) then
+            if cpu_stall = '0' then
+                if cpu_phase = CPU_CLK_DIV - 1 then
+                    cpu_phase <= 0;
+                else
+                    cpu_phase <= cpu_phase + 1;
+                end if;
+            end if;
+        end if;
+    end process;
+    -- The CPU rising edge ends the phase-0 cycle. SoC side
+    -- effects of a CPU access (MMIO writes, FIFO pops/pushes)
+    -- must fire exactly once, at that edge, so every such
+    -- strobe is gated with cpu_strobe.
+    cpu_strobe <= '1' when cpu_phase = 0 and cpu_stall = '0'
+                  else '0';
     process(CLK)
     begin
         if falling_edge(CLK) then
-            cpu_clk_en <= not cpu_stall;
+            cpu_clk_en <= cpu_strobe;
         end if;
     end process;
     cpu_clk <= CLK and cpu_clk_en;
@@ -386,16 +424,17 @@ begin
                          dmem_addr(3 downto 0) /= x"F" else '0';
     window_sel <= '1' when dmem_addr(15 downto 14) = "10" else '0';
     mmio_reg <= dmem_addr(3 downto 0);
-    mmio_we  <= dmem_we and mmio_sel;
+    mmio_we  <= dmem_we and mmio_sel and cpu_strobe;
     ay_sel <= '1' when dmem_addr(15 downto 4) = x"7FE" else '0';
-    ay_we  <= dmem_we and ay_sel;
+    ay_we  <= dmem_we and ay_sel and cpu_strobe;
     gfx_sel <= '1' when dmem_addr(15 downto 4) = x"7FD" else '0';
-    load_done <= dmem_en and not dmem_we;
+    load_done <= dmem_en and not dmem_we and cpu_strobe;
 
     ram_b_addr  <= LOAD_ADDR when LOAD_WE = '1' else dmem_addr;
     ram_b_wdata <= LOAD_DATA when LOAD_WE = '1' else dmem_wdata;
     ram_b_we    <= LOAD_WE or
-                   (dmem_we and not mmio_sel and not window_sel
+                   (dmem_we and cpu_strobe and not mmio_sel
+                    and not window_sel
                     and not ay_sel and not gfx_sel);
     dmem_rdata  <= psram_rdata when window_sel = '1' else
                    mmio_rdata when mmio_sel = '1' else
@@ -410,23 +449,23 @@ begin
     -- decoded from gfx_sel + low nibble, not nine full
     -- 16-bit compares (logic fit, 24 Dec 2026); identical
     -- pulses, gfx_sel is exactly 0x7FDx
-    gfx_ctrl_we     <= dmem_we and gfx_sel
+    gfx_ctrl_we     <= dmem_we and gfx_sel and cpu_strobe
                        when dmem_addr(3 downto 0) = x"0" else '0';
-    gfx_addr_we     <= dmem_we and gfx_sel
+    gfx_addr_we     <= dmem_we and gfx_sel and cpu_strobe
                        when dmem_addr(3 downto 0) = x"1" else '0';
-    gfx_data_we     <= dmem_we and gfx_sel
+    gfx_data_we     <= dmem_we and gfx_sel and cpu_strobe
                        when dmem_addr(3 downto 0) = x"2" else '0';
     gfx_data_re     <= load_done and gfx_sel
                        when dmem_addr(3 downto 0) = x"2" else '0';
-    gfx_pal_idx_we  <= dmem_we and gfx_sel
+    gfx_pal_idx_we  <= dmem_we and gfx_sel and cpu_strobe
                        when dmem_addr(3 downto 0) = x"3" else '0';
-    gfx_pal_data_we <= dmem_we and gfx_sel
+    gfx_pal_data_we <= dmem_we and gfx_sel and cpu_strobe
                        when dmem_addr(3 downto 0) = x"4" else '0';
-    gfx_scroll_x_we <= dmem_we and gfx_sel
+    gfx_scroll_x_we <= dmem_we and gfx_sel and cpu_strobe
                        when dmem_addr(3 downto 0) = x"5" else '0';
-    gfx_scroll_y_we <= dmem_we and gfx_sel
+    gfx_scroll_y_we <= dmem_we and gfx_sel and cpu_strobe
                        when dmem_addr(3 downto 0) = x"6" else '0';
-    gfx_frame_we    <= dmem_we and gfx_sel
+    gfx_frame_we    <= dmem_we and gfx_sel and cpu_strobe
                        when dmem_addr(3 downto 0) = x"7" else '0';
 
     -- bitmap register read mux
@@ -747,7 +786,7 @@ begin
     uart_rx_ack <= '1' when load_done = '1' and
                    dmem_addr = x"7FFF" else '0';
 
-    fifo_push <= cpu_tx_valid;
+    fifo_push <= cpu_tx_valid and cpu_strobe;
     fifo_pop  <= uart_tx_valid and uart_tx_ready;
     uart_tx_data  <= fifo_mem(fifo_head);
     uart_tx_valid <= '1' when fifo_count > 0 else '0';

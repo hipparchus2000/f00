@@ -281,6 +281,32 @@ begin
         check_cell(23 * 80, x"074C", "Last scrolled to row 23");
         check(vid_overflow = '0', "no queue overflow");
 
+        -- row-offset scroll wraps: 25 scrolls return the
+        -- base to its start (regression, 24 Dec 2026)
+        scr_ctrl(1);  -- clear, base = 0
+        wait_idle;
+        set_cursor(80);
+        puts("Wrap");
+        wait_idle;
+        for i in 1 to 24 loop
+            scr_ctrl(2);
+            wait_idle;
+        end loop;
+        -- marker row 1 -> scrolled off after 2 scrolls;
+        -- screen all blank, base = 1920
+        check_cell(0, x"0720", "wrap blank top");
+        check_cell(1920, x"0720", "wrap blank bottom");
+        scr_ctrl(2);  -- 25th scroll: base wraps 1920 -> 0
+        wait_idle;
+        set_cursor(0);
+        puts("W");
+        set_cursor(1999);
+        putc(x"58");  -- X at last cell, forces scroll
+        wait_idle;
+        check_cell(1919, x"0758", "wrap X scrolled up");
+        check_cell(1920, x"0720", "wrap bottom blank");
+        check(vid_overflow = '0', "no overflow after wrap");
+
         ----------------------------------------------------------
         -- Timing: one full frame
         ----------------------------------------------------------

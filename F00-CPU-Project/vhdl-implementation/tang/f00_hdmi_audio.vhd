@@ -120,21 +120,54 @@ architecture rtl of f00_hdmi_audio is
         return p;  -- even parity bit value for IEC 60958
     end function;
 
-    -- sample FIFO, 16 stereo samples
+    -- sample FIFO, 16 stereo samples. ONE read port: the up
+    -- to 4 samples for a packet are prefetched one per clock
+    -- at H=724..727 into samp_r and the packet is latched at
+    -- H=728 (symbols start at 734, so this is invisible on
+    -- the wire). Reading fifo(head..head+3) combinationally
+    -- in one cycle made Gowin replicate the RAM per read
+    -- port: 32 SSRAM standalone for a 16x32 FIFO (one port
+    -- is 8: SSRAM = 16x4, (16/16)*ceil(32/4)). Repack4
+    -- trial overflowed SSRAM 272/270; this saves 24.
+    -- Snapshot semantics: take_r is decided at H=724 exactly
+    -- as the old single-cycle latch decided it; samples
+    -- pushed at H=725..728 wait for the next line, and a
+    -- push into a full FIFO at H=724..727 drops (overflow
+    -- sticks) where the old code accepted it at H=724
+    -- against the same-cycle pop -- full needs sustained
+    -- over-supply, drain capacity is ~2.6x the 48 kHz rate.
     type fifo_t is array (0 to 15)
         of std_logic_vector(31 downto 0);
+    attribute syn_ramstyle : string;
     signal fifo : fifo_t := (others => (others => '0'));
+    attribute syn_ramstyle of fifo : signal is
+        "distributed_ram";  -- never BSRAM: 26/26 committed
     signal f_head, f_tail : unsigned(3 downto 0) := (others => '0');
     signal f_count : natural range 0 to 16 := 0;
     signal overflow_r : std_logic := '0';
+    type samp_t is array (0 to 3)
+        of std_logic_vector(31 downto 0);
+    signal samp_r : samp_t := (others => (others => '0'));
+    signal take_r : natural range 0 to 4 := 0;
 
-    -- latched packet: header 4 bytes, subpackets 4x8 bytes
-    type header_t is array (0 to 3)
+    -- latched packet as shift registers: header 32 bits,
+    -- subpackets 4x64 bits, LSB first (byte 0 bit 0 at
+    -- bit 0). Symbol generation then reads fixed bit
+    -- positions instead of a 64:1 mux per output bit
+    -- (logic fit, 24 Dec 2026); the registers shift during
+    -- the packet symbols H=734..765.
+    type header_t is array (0 to 2)  -- byte3=BCH, never stored
         of std_logic_vector(7 downto 0);
-    type sub_t is array (0 to 3, 0 to 7)
-        of std_logic_vector(7 downto 0);
-    signal header_r : header_t := (others => (others => '0'));
-    signal sub_r : sub_t := (others => (others => x"00"));
+    type sub_shift_t is array (0 to 3)
+        of std_logic_vector(63 downto 0);
+    signal header_shift_r : std_logic_vector(31 downto 0) :=
+        (others => '0');
+    signal sub_shift_r : sub_shift_t :=
+        (others => (others => '0'));
+    -- header bytes registered at H=728, BCH'd at H=732 by
+    -- the same single BCH circuit that builds subpackets
+    -- at H=728..731 (see process below)
+    signal hdr_r : header_t := (others => (others => '0'));
     signal frame_cnt : natural range 0 to 191 := 0;  -- IEC block
 
     constant N_ACR   : natural := 6144;
@@ -143,122 +176,80 @@ begin
     FIFO_OVERFLOW <= overflow_r;
 
     ----------------------------------------------------------------
-    -- Packet latch at H=724 (preamble start) + FIFO management
+    -- Prefetch H=724..727, packet build H=728..732, FIFO mgmt.
+    -- The packet used to be built in one cycle at H=728: four
+    -- subpacket BCH circuits + a header BCH + eight parity
+    -- circuits in parallel (~790 LUT standalone, 24 Dec 2026).
+    -- Symbols do not start until H=734, so build one
+    -- subpacket per clock at H=728..731 and the header at
+    -- H=732 through ONE BCH circuit. Wire-visible timing and
+    -- contents are unchanged; the FIFO pop still happens at
+    -- H=728 exactly as before.
     ----------------------------------------------------------------
     process(CLK, RESET_N)
         variable hdr : bytes_t;
         variable sub : bytes_t;
-        variable n_take : natural range 0 to 4;
         variable b_flags : std_logic_vector(3 downto 0);
         variable fc : natural range 0 to 191;
         variable samp : std_logic_vector(31 downto 0);
         variable push, pop : boolean;
         variable pop_n : natural range 0 to 4;
+        variable s_idx : natural range 0 to 3;
+        variable ecc_data : bytes_t;
     begin
         if RESET_N = '0' then
             f_head <= (others => '0');
             f_tail <= (others => '0');
             f_count <= 0;
             overflow_r <= '0';
+            samp_r <= (others => (others => '0'));
+            take_r <= 0;
             frame_cnt <= 0;
-            header_r <= (others => (others => '0'));
-            sub_r <= (others => (others => x"00"));
+            header_shift_r <= (others => '0');
+            hdr_r <= (others => (others => '0'));
+            sub_shift_r <= (others => (others => '0'));
         elsif rising_edge(CLK) then
             push := SAMPLE_VALID = '1';
             pop := false;
             pop_n := 0;
 
-            if POS_H = 724 then
-                -- build this line's packet
-                hdr := (others => x"00");
-                for s in 0 to 3 loop
-                    for i in 0 to 7 loop
-                        sub_r(s, i) <= x"00";
-                    end loop;
-                end loop;
-                if POS_V = 490 then
-                    -- ACR packet, type 0x01
-                    hdr(0) := x"01";
-                    sub := (others => x"00");
-                    sub(1) := std_logic_vector(
-                        to_unsigned(CTS_ACR / 65536, 8));
-                    sub(2) := std_logic_vector(
-                        to_unsigned((CTS_ACR / 256) mod 256, 8));
-                    sub(3) := std_logic_vector(
-                        to_unsigned(CTS_ACR mod 256, 8));
-                    sub(4) := std_logic_vector(
-                        to_unsigned(N_ACR / 65536, 8));
-                    sub(5) := std_logic_vector(
-                        to_unsigned((N_ACR / 256) mod 256, 8));
-                    sub(6) := std_logic_vector(
-                        to_unsigned(N_ACR mod 256, 8));
-                    for s in 0 to 3 loop
-                        for i in 0 to 6 loop
-                            sub_r(s, i) <= sub(i);
-                        end loop;
-                        sub_r(s, 7) <= bch(sub, 7);
-                    end loop;
-                elsif POS_V = 491 then
-                    -- AVI InfoFrame: type 0x82 ver 2 len 13,
-                    -- RGB, 4:3, VIC 3 (720x480p59.94)
-                    hdr(0) := x"82"; hdr(1) := x"02";
-                    hdr(2) := x"0D";
-                    sub := (others => x"00");
-                    sub(1) := x"00";  -- Y=RGB, active fmt absent
-                    sub(2) := x"08";  -- 4:3 picture aspect
-                    sub(3) := x"00";
-                    sub(4) := x"03";  -- VIC 3
-                    -- checksum in sub(0): header+payload sum = 0
-                    sub(0) := std_logic_vector(to_unsigned(
-                        (256 - ((16#82# + 2 + 13 + 0 + 8 + 0 + 3)
-                                mod 256)) mod 256, 8));
-                    for i in 0 to 6 loop
-                        sub_r(0, i) <= sub(i);
-                    end loop;
-                    sub_r(0, 7) <= bch(sub, 7);
-                    sub := (others => x"00");
-                    for s in 1 to 3 loop
-                        sub_r(s, 7) <= bch(sub, 7);
-                    end loop;
-                elsif POS_V = 492 then
-                    -- Audio InfoFrame: type 0x84 ver 1 len 10,
-                    -- 2ch L-PCM, 48 kHz, 16-bit
-                    hdr(0) := x"84"; hdr(1) := x"01";
-                    hdr(2) := x"0A";
-                    sub := (others => x"00");
-                    sub(1) := x"11";  -- CT=L-PCM, CC=1 (2ch)
-                    sub(2) := x"0D";  -- SF=48k (3<<2), SS=16b (1)
-                    sub(0) := std_logic_vector(to_unsigned(
-                        (256 - ((16#84# + 1 + 10 + 16#11# + 16#0D#)
-                                mod 256)) mod 256, 8));
-                    for i in 0 to 6 loop
-                        sub_r(0, i) <= sub(i);
-                    end loop;
-                    sub_r(0, 7) <= bch(sub, 7);
-                    sub := (others => x"00");
-                    for s in 1 to 3 loop
-                        sub_r(s, 7) <= bch(sub, 7);
-                    end loop;
-                elsif f_count = 0 then
-                    -- null packet (header all zero)
-                    sub := (others => x"00");
-                    for s in 0 to 3 loop
-                        sub_r(s, 7) <= bch(sub, 7);
-                    end loop;
-                else
-                    -- audio sample packet, type 0x02
-                    if f_count >= 4 then
-                        n_take := 4;
+            -- sequential prefetch, single FIFO read port
+            if POS_H >= 724 and POS_H <= 727 then
+                samp_r(POS_H - 724) <= fifo(to_integer(
+                    f_head + (POS_H - 724)));
+                if POS_H = 724 then
+                    if POS_V = 490 or POS_V = 491 or
+                       POS_V = 492 or f_count = 0 then
+                        take_r <= 0;
+                    elsif f_count >= 4 then
+                        take_r <= 4;
                     else
-                        n_take := f_count;
+                        take_r <= f_count;
                     end if;
-                    hdr(0) := x"02";
+                end if;
+            end if;
+
+            if POS_H = 728 then
+                -- decide this line's packet: header bytes,
+                -- IEC frame count, FIFO pop (all as the old
+                -- single-cycle latch did at H=728)
+                hdr := (others => x"00");
+                if POS_V = 490 then
+                    hdr(0) := x"01";  -- ACR
+                elsif POS_V = 491 then
+                    hdr(0) := x"82"; hdr(1) := x"02";
+                    hdr(2) := x"0D";  -- AVI InfoFrame
+                elsif POS_V = 492 then
+                    hdr(0) := x"84"; hdr(1) := x"01";
+                    hdr(2) := x"0A";  -- Audio InfoFrame
+                elsif take_r > 0 then
+                    hdr(0) := x"02";  -- audio sample packet
                     hdr(1) := std_logic_vector(
-                        to_unsigned(2 ** n_take - 1, 8));
+                        to_unsigned(2 ** take_r - 1, 8));
                     b_flags := "0000";
                     fc := frame_cnt;
                     for i in 0 to 3 loop
-                        if i < n_take then
+                        if i < take_r then
                             if fc = 0 then
                                 b_flags(i) := '1';
                             end if;
@@ -271,33 +262,94 @@ begin
                     end loop;
                     frame_cnt <= fc;
                     hdr(2) := b_flags & "0000";
-                    for i in 0 to 3 loop
-                        if i < n_take then
-                            samp := fifo(to_integer(
-                                f_head + i));
-                            sub := (others => x"00");
-                            sub(1) := samp(7 downto 0);    -- L lo
-                            sub(2) := samp(15 downto 8);   -- L hi
-                            sub(4) := samp(23 downto 16);  -- R lo
-                            sub(5) := samp(31 downto 24);  -- R hi
-                            sub(6)(3) := parity16(samp(15 downto 0));
-                            sub(6)(7) := parity16(samp(31 downto 16));
-                            for j in 0 to 6 loop
-                                sub_r(i, j) <= sub(j);
-                            end loop;
-                            sub_r(i, 7) <= bch(sub, 7);
-                        else
-                            sub := (others => x"00");
-                            sub_r(i, 7) <= bch(sub, 7);
-                        end if;
-                    end loop;
                     pop := true;
-                    pop_n := n_take;
+                    pop_n := take_r;
                 end if;
-                header_r(0) <= hdr(0);
-                header_r(1) <= hdr(1);
-                header_r(2) <= hdr(2);
-                header_r(3) <= bch(hdr, 3);
+                -- take_r = 0 on an audio line: null packet,
+                -- header all zero
+                hdr_r(0) <= hdr(0);
+                hdr_r(1) <= hdr(1);
+                hdr_r(2) <= hdr(2);
+            end if;
+
+            if POS_H >= 728 and POS_H <= 731 then
+                -- build subpacket s_idx: one BCH circuit
+                -- reused four times, not four in parallel
+                s_idx := POS_H - 728;
+                sub := (others => x"00");
+                if POS_V = 490 then
+                    -- ACR: CTS/N in every subpacket
+                    sub(1) := std_logic_vector(
+                        to_unsigned(CTS_ACR / 65536, 8));
+                    sub(2) := std_logic_vector(
+                        to_unsigned((CTS_ACR / 256) mod 256, 8));
+                    sub(3) := std_logic_vector(
+                        to_unsigned(CTS_ACR mod 256, 8));
+                    sub(4) := std_logic_vector(
+                        to_unsigned(N_ACR / 65536, 8));
+                    sub(5) := std_logic_vector(
+                        to_unsigned((N_ACR / 256) mod 256, 8));
+                    sub(6) := std_logic_vector(
+                        to_unsigned(N_ACR mod 256, 8));
+                elsif POS_V = 491 and s_idx = 0 then
+                    -- AVI InfoFrame: RGB, 4:3, VIC 3
+                    sub(1) := x"00";  -- Y=RGB, active fmt absent
+                    sub(2) := x"08";  -- 4:3 picture aspect
+                    sub(4) := x"03";  -- VIC 3 (720x480p59.94)
+                    -- checksum: header+payload sum = 0
+                    sub(0) := std_logic_vector(to_unsigned(
+                        (256 - ((16#82# + 2 + 13 + 0 + 8 + 0 + 3)
+                                mod 256)) mod 256, 8));
+                elsif POS_V = 492 and s_idx = 0 then
+                    -- Audio InfoFrame: 2ch L-PCM 48 kHz 16-bit
+                    sub(1) := x"11";  -- CT=L-PCM, CC=1 (2ch)
+                    sub(2) := x"0D";  -- SF=48k, SS=16b
+                    sub(0) := std_logic_vector(to_unsigned(
+                        (256 - ((16#84# + 1 + 10 + 16#11# + 16#0D#)
+                                mod 256)) mod 256, 8));
+                elsif take_r > 0 and s_idx < take_r and
+                      POS_V /= 490 and POS_V /= 491 and
+                      POS_V /= 492 then
+                    samp := samp_r(s_idx);
+                    sub(1) := samp(7 downto 0);    -- L lo
+                    sub(2) := samp(15 downto 8);   -- L hi
+                    sub(4) := samp(23 downto 16);  -- R lo
+                    sub(5) := samp(31 downto 24);  -- R hi
+                    sub(6)(3) := parity16(samp(15 downto 0));
+                    sub(6)(7) := parity16(samp(31 downto 16));
+                end if;
+                -- else zero subpacket (null packet, InfoFrame
+                -- padding, or audio slot beyond take_r)
+                for i in 0 to 6 loop
+                    sub_shift_r(s_idx)(8 * i + 7 downto 8 * i)
+                        <= sub(i);
+                end loop;
+                sub_shift_r(s_idx)(63 downto 56) <=
+                    bch(sub, 7);
+            end if;
+
+            if POS_H = 732 then
+                -- header + its BCH; packet complete two
+                -- clocks before symbols at H=734
+                ecc_data := (others => x"00");
+                ecc_data(0) := hdr_r(0);
+                ecc_data(1) := hdr_r(1);
+                ecc_data(2) := hdr_r(2);
+                header_shift_r(7 downto 0) <= hdr_r(0);
+                header_shift_r(15 downto 8) <= hdr_r(1);
+                header_shift_r(23 downto 16) <= hdr_r(2);
+                header_shift_r(31 downto 24) <=
+                    bch(ecc_data, 3);
+            end if;
+
+            -- shift the packet out during its symbols
+            if POS_H >= 734 and POS_H <= 764 then
+                header_shift_r <= '0' &
+                    header_shift_r(31 downto 1);
+                for s in 0 to 3 loop
+                    sub_shift_r(s) <= "00" &
+                        sub_shift_r(s)(63 downto 2);
+                end loop;
             end if;
 
             -- FIFO push/pop accounting
@@ -324,13 +376,12 @@ begin
     ----------------------------------------------------------------
     -- Combinational symbol generation for pixel (POS_H, POS_V)
     ----------------------------------------------------------------
-    process(POS_H, HSYNC, VSYNC, header_r, sub_r)
-        variable idx : natural range 0 to 31;
-        variable byte_i : natural range 0 to 7;
-        variable phase : natural range 0 to 3;
-        variable nib_b, nib_g, nib_r : std_logic_vector(3 downto 0);
-        variable hdr_bit : std_logic;
+    process(POS_H, HSYNC, VSYNC, header_shift_r, sub_shift_r)
+        variable nib_b, nib_g, nib_r :
+            std_logic_vector(3 downto 0);
     begin
+        nib_b := (others => '0'); nib_g := (others => '0');
+        nib_r := (others => '0');
         MODE <= "000";
         SYM_R <= (others => '0');
         SYM_G <= (others => '0');
@@ -345,24 +396,21 @@ begin
             SYM_R <= "0100110011";
         elsif POS_H >= 734 and POS_H <= 765 then
             MODE <= "101";  -- packet
-            idx := POS_H - 734;
-            -- channel 0 (blue): header bit-serial
-            hdr_bit := header_r(idx / 8)(idx mod 8);
-            if idx = 0 then
-                nib_b := '0' & hdr_bit & VSYNC & HSYNC;
+            -- channel 0 (blue): header bit-serial, packet
+            -- start marker in bit 3 of the first symbol
+            if POS_H = 734 then
+                nib_b := '0' & header_shift_r(0) &
+                         VSYNC & HSYNC;
             else
-                nib_b := '1' & hdr_bit & VSYNC & HSYNC;
+                nib_b := '1' & header_shift_r(0) &
+                         VSYNC & HSYNC;
             end if;
             SYM_B <= terc4(nib_b);
-            -- channels 1/2 (green/red): subpacket interleave;
-            -- symbol idx carries byte idx/4, green bit s =
-            -- subpacket s bit 2*(idx mod 4), red bit s =
-            -- subpacket s bit 2*(idx mod 4)+1
-            byte_i := idx / 4;
-            phase := idx mod 4;
+            -- channels 1/2 (green/red): subpacket interleave,
+            -- two bits per subpacket per symbol, LSB first
             for s in 0 to 3 loop
-                nib_g(s) := sub_r(s, byte_i)(2 * phase);
-                nib_r(s) := sub_r(s, byte_i)(2 * phase + 1);
+                nib_g(s) := sub_shift_r(s)(0);
+                nib_r(s) := sub_shift_r(s)(1);
             end loop;
             SYM_G <= terc4(nib_g);
             SYM_R <= terc4(nib_r);

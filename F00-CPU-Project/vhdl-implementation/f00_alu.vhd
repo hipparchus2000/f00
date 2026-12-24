@@ -30,20 +30,32 @@ architecture rtl of f00_alu is
 begin
     process(A, B, OP, CARRY_IN)
         variable wide : unsigned(16 downto 0);
+        variable b_x  : std_logic_vector(15 downto 0);
     begin
         res <= A;
         cry <= '0';
         ovf <= '0';
+        -- one adder for ADD and SUB (SUB is A + ~B + 1;
+        -- borrow is the inverted carry-out). Two separate
+        -- 17-bit add/subtract circuits cost a second ALU
+        -- chain (logic fit, 24 Dec 2026).
+        if OP = x"1" then
+            b_x := not B;
+        else
+            b_x := B;
+        end if;
+        wide := ('0' & unsigned(A)) + ('0' & unsigned(b_x));
+        if OP = x"1" then
+            wide := wide + 1;
+        end if;
         case OP is
             when x"0" =>  -- ADD
-                wide := ('0' & unsigned(A)) + ('0' & unsigned(B));
                 res <= std_logic_vector(wide(15 downto 0));
                 cry <= wide(16);
                 ovf <= (A(15) xnor B(15)) and (wide(15) xor A(15));
             when x"1" =>  -- SUB: A - B, carry = borrow
-                wide := ('0' & unsigned(A)) - ('0' & unsigned(B));
                 res <= std_logic_vector(wide(15 downto 0));
-                cry <= wide(16);
+                cry <= not wide(16);
                 ovf <= (A(15) xor B(15)) and (wide(15) xor A(15));
             when x"2" => res <= A and B;
             when x"3" => res <= A or B;

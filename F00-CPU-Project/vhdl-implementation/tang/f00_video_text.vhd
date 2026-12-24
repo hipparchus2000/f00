@@ -31,12 +31,21 @@
 -- the timing constants below are the only change, plus clocking.
 --
 -- Scroll/clear are queued operations executed by a small FSM over
--- the cell RAM (one 16-bit cell per word, 2000 words): scroll
--- copies 1920 cells + blanks 80 (~3840 clocks), clear writes 2000
--- cells. Cursor and attribute registers update immediately on the
--- CPU write, and queued operations carry their target cell index,
--- so software-visible state is never behind the queue; the queue
--- (256 entries) absorbs a full scroll's worth of unrolled STOREs.
+-- the cell RAM (one 16-bit cell per word, 2000 words). Scroll is
+-- a row-offset change plus blanking the new bottom row (~85
+-- clocks; it copied 1920 cells, ~5760 clocks, until 24 Dec 2026
+-- logic fit): scanout, put and debug addresses translate the
+-- logical cell index by scroll_base_r (physical row of logical
+-- row 0, in cells) with wrap at 2000, at execute/fetch time, so
+-- queued operations stay in logical order. Clear writes 2000
+-- cells two per clock (both RAM ports, ~1000 clocks; scanout
+-- fetch is overridden meanwhile, the screen is clearing anyway,
+-- and DBG reads are invalid during a clear). Cursor and
+-- attribute registers update immediately on the CPU write, and
+-- queued operations carry their target cell index, so
+-- software-visible state is never behind the queue; the queue
+-- (64 entries, logic fit) absorbs a clear's worth of unrolled
+-- STOREs at CPU putc rate (~24 clocks/char, ~42 during a clear).
 -- If it ever fills, the operation is dropped and OVERFLOW sticks
 -- (there is no contract status bit for this; it is wired to an LED
 -- in the board top). BUSY reports queue/FSM activity for debug.
@@ -63,8 +72,13 @@
 -- BSRAM blocks, so the 2000-cell text RAM overlays the last
 -- 2000 framebuffer words (6960..8959, the bottom bitmap rows)
 -- instead of taking 2-4 blocks of its own, and the operation
--- queue / font ROM are distributed RAM/ROM (SSRAM/LUT), not
--- BSRAM. Text and bitmap are mode-exclusive displays, so the
+-- queue is distributed RAM (SSRAM). The font ROM is one
+-- explicit DPB in the last BSRAM block (26/26 total):
+-- syn_romstyle="block_ram" on the FONT constant was ignored
+-- by Gowin (no extraction in the 24 Dec 2026 log, font stayed
+-- in LUTs), so the primitive is instantiated directly below,
+-- packed two glyph rows per 16-bit word (776 words).
+-- Text and bitmap are mode-exclusive displays, so the
 -- overlay costs simultaneity, not capacity: bitmap writes
 -- destroy the text screen, and leaving bitmap mode after any
 -- framebuffer write (or clear) blanks the text screen before
@@ -319,12 +333,15 @@ architecture rtl of f00_video_text is
     constant X_OFF    : natural := 40;   -- (720-640)/2
     constant Y_OFF    : natural := 40;   -- (480-400)/2
 
-    -- font ROM: 97 glyphs x 16 rows x 8 bits. Distributed
-    -- ROM (LUT/SSRAM), never a BSRAM block: BSRAM is fully
-    -- committed to main RAM + framebuffer/cell overlay.
+    -- font ROM: 97 glyphs x 16 rows x 8 bits. On the board
+    -- this table is the INIT_RAM contents of one explicit
+    -- Gowin DPB (the last BSRAM block, 26/26), packed two
+    -- rows per 16-bit word: word glyph*8+row/2, low byte =
+    -- even row. In simulation the same constant is read
+    -- behaviourally. (syn_romstyle="block_ram" on this
+    -- constant was ignored by Gowin, 24 Dec 2026.)
     type font_t is array (0 to 97 * 16 - 1)
         of std_logic_vector(7 downto 0);
-    attribute syn_romstyle : string;
     constant FONT : font_t := (
         -- glyph 0 ' '
         x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00", x"00",
@@ -521,8 +538,6 @@ architecture rtl of f00_video_text is
         -- glyph 96 '¬'
         x"00", x"00", x"00", x"00", x"00", x"00", x"FE", x"02", x"02", x"00", x"00", x"00", x"00", x"00", x"00", x"00"
     );
-    attribute syn_romstyle of FONT : constant is
-        "distributed_ram";
 
     function glyph_index(ch : std_logic_vector(7 downto 0))
         return natural is
@@ -538,27 +553,23 @@ architecture rtl of f00_video_text is
         end if;
     end function;
 
+    -- VGA palette as a formula, not a 16x24 ROM (two ROM
+    -- ports cost ~100 LUT; logic fit, 24 Dec 2026). idx is
+    -- I,R,G,B: a set channel is AA (FF with intensity), an
+    -- unset channel 00 (55 with intensity), except colour 6
+    -- green is 55 (brown). Each channel nibble is therefore
+    -- bit,I,bit,I. Exact for all 16 colours.
     function palette(idx : std_logic_vector(3 downto 0))
         return std_logic_vector is  -- RGB888, VGA palette
+        variable r, g, b : std_logic_vector(3 downto 0);
     begin
-        case idx is
-            when x"0" => return x"000000";
-            when x"1" => return x"0000AA";
-            when x"2" => return x"00AA00";
-            when x"3" => return x"00AAAA";
-            when x"4" => return x"AA0000";
-            when x"5" => return x"AA00AA";
-            when x"6" => return x"AA5500";
-            when x"7" => return x"AAAAAA";
-            when x"8" => return x"555555";
-            when x"9" => return x"5555FF";
-            when x"A" => return x"55FF55";
-            when x"B" => return x"55FFFF";
-            when x"C" => return x"FF5555";
-            when x"D" => return x"FF55FF";
-            when x"E" => return x"FFFF55";
-            when others => return x"FFFFFF";
-        end case;
+        r := idx(2) & idx(3) & idx(2) & idx(3);
+        g := idx(1) & idx(3) & idx(1) & idx(3);
+        b := idx(0) & idx(3) & idx(0) & idx(3);
+        if idx = x"6" then
+            g := x"5";  -- brown, not yellow
+        end if;
+        return r & r & g & g & b & b;
     end function;
 
     -- Cell RAM overlay: 2000 cells x 16 bits (attr & char)
@@ -571,49 +582,59 @@ architecture rtl of f00_video_text is
         (others => '0');
     signal ram_b_addr : natural range 0 to 1999 := 0;
     signal ram_b_wdata : std_logic_vector(15 downto 0) :=
-        (others => '0');
+        x"0720";
     signal ram_b_we : std_logic := '0';
-    signal ram_b_data : std_logic_vector(15 downto 0) :=
-        (others => '0');
 
-    -- Operation queue: op(31:30) index(29:19) attr(18:11)
-    -- char(10:3), 256 entries x 32 bits in distributed RAM
-    -- (SSRAM/LUT, syn_ramstyle below), simple dual port:
-    -- synchronous read at q_head, write at q_tail. A push to
-    -- a full queue is dropped (OVERFLOW sticks) even in the
-    -- cycle the FSM pops, so head and tail addresses never
-    -- collide on a write-while-read at 256 deep.
-    type queue_t is array (0 to 255)
-        of std_logic_vector(31 downto 0);
+    -- Operation queue: put(27) index(26:16) attr(15:8)
+    -- char(7:0), 64 entries x 28 bits in distributed RAM
+    -- (28 SSRAM: SSRAM is 16x4, (64/16)*ceil(28/4); 128
+    -- deep was 56, repack5 logic fit 24 Dec 2026 -- scroll
+    -- is now a row-offset change, so the queue only has to
+    -- absorb puts during a ~1000-clock clear, ~42 at CPU
+    -- putc rate). Encoding fits because put-at-1999 is the
+    -- only put+scroll (index 1999 implies the scroll) and
+    -- scroll/clear need no index: put=0 with char 0 =
+    -- scroll, char 1 = clear. Overflow drops + sticks
+    -- OVERFLOW. Simple dual port: synchronous read at
+    -- q_head, write at q_tail. A push to a full queue is
+    -- dropped even in the cycle the FSM pops, so head and
+    -- tail addresses never collide on a write-while-read.
+    type queue_t is array (0 to 63)
+        of std_logic_vector(27 downto 0);
     attribute syn_ramstyle : string;
     signal queue_mem : queue_t := (others => (others => '0'));
     attribute syn_ramstyle of queue_mem : signal is
         "distributed_ram";
-    signal q_head, q_tail : unsigned(7 downto 0) :=
+    signal q_head, q_tail : unsigned(5 downto 0) :=
         (others => '0');
-    signal q_count : natural range 0 to 256 := 0;
-    signal q_rdata : std_logic_vector(31 downto 0) :=
+    signal q_count : natural range 0 to 64 := 0;
+    signal q_rdata : std_logic_vector(27 downto 0) :=
         (others => '0');
     signal overflow_r : std_logic := '0';
 
     signal cursor_r : natural range 0 to 1999 := 0;
     -- combinational putc/ctrl decode (queue write port)
     signal push_c : std_logic := '0';
-    signal entry_c : std_logic_vector(31 downto 0) :=
+    signal entry_c : std_logic_vector(27 downto 0) :=
         (others => '0');
     signal cursor_next_c : natural range 0 to 1999 := 0;
     signal cursor_we_c : std_logic := '0';
     signal q_wr_en : std_logic := '0';
     signal attr_r : std_logic_vector(7 downto 0) := x"07";
 
-    type fsm_t is (IDLE, QFETCH, EXEC, PUT_WR, PUT_COMMIT,
-                   SCROLL_RD, SCROLL_WR, SCROLL_COMMIT,
+    type fsm_t is (IDLE, QFETCH, EXEC, PUT_COMMIT,
                    SCROLL_BLANK, CLEAR_WR);
     signal fsm : fsm_t := IDLE;
-    signal op_r : std_logic_vector(31 downto 0) := (others => '0');
+    signal op_r : std_logic_vector(27 downto 0) := (others => '0');
     signal fsm_addr : natural range 0 to 1999 := 0;
+    signal blank_cnt : natural range 0 to 79 := 0;
+    -- physical cell index of logical row 0 (multiple of 80);
+    -- declaration init only, NOT reset: reset preserves the
+    -- screen, so it must preserve the row offset too. Clear
+    -- operations (queued, overlay, boot) reset it to 0.
+    signal scroll_base_r : natural range 0 to 1920 := 0;
     signal blank_word : std_logic_vector(15 downto 0) :=
-        (others => '0');
+        x"0720";
 
     -- timing counters (fetch position; outputs lag by pipeline)
     signal hcnt : natural range 0 to H_TOTAL - 1 := 0;
@@ -625,20 +646,29 @@ architecture rtl of f00_video_text is
     signal p1_row : natural range 0 to 15 := 0;
     signal p1_in_text : std_logic := '0';
     signal p1_cursor : std_logic := '0';
-    signal p1_de, p1_hsync, p1_vsync : std_logic := '0';
+    signal p1_de : std_logic := '0';
+    signal p1_hsync, p1_vsync : std_logic := '1';
     signal dbg_pending : std_logic := '0';
 
-    -- pipeline stage 2 (font fetch)
-    signal font_data : std_logic_vector(7 downto 0) := (others => '0');
+    -- pipeline stage 2 (font fetch): font_addr_c is presented
+    -- in stage 1 (cell byte + p1_row), font_word is the
+    -- synchronous ROM output in stage 2, font_data selects
+    -- the row byte by p2_row(0)
+    signal font_addr_c : natural range 0 to 775 := 0;
+    signal font_word : std_logic_vector(15 downto 0) :=
+        (others => '0');
+    signal font_data : std_logic_vector(7 downto 0);
     signal p2_charx : natural range 0 to 7 := 0;
     signal p2_attr : std_logic_vector(7 downto 0) := x"07";
     signal p2_in_text : std_logic := '0';
     signal p2_cursor : std_logic := '0';
     signal p2_row : natural range 0 to 15 := 0;
-    signal p2_de, p2_hsync, p2_vsync : std_logic := '0';
+    signal p2_de : std_logic := '0';
+    signal p2_hsync, p2_vsync : std_logic := '1';
 
     signal rgb : std_logic_vector(23 downto 0) := (others => '0');
-    signal de_r, hsync_r, vsync_r : std_logic := '0';
+    signal de_r : std_logic := '0';
+    signal hsync_r, vsync_r : std_logic := '1';
 
     -- pixel position pipeline (for the HDMI audio scheduler)
     signal p1_h : natural range 0 to H_TOTAL - 1 := 0;
@@ -693,7 +723,11 @@ architecture rtl of f00_video_text is
     -- and divider-free, used on register writes only.
     function mod_const(v : std_logic_vector(15 downto 0);
                        m : natural) return natural is
-        variable r : natural := 0;
+        -- r < m after each step and <= 2m-1 before the
+        -- subtract; the largest m used is 8960. Ranged so
+        -- synthesis does not build 32-bit subtractors
+        -- (logic fit, 24 Dec 2026).
+        variable r : natural range 0 to 17919 := 0;
     begin
         for i in 15 downto 0 loop
             r := r * 2;
@@ -722,6 +756,9 @@ architecture rtl of f00_video_text is
     signal cell_clear_req_r : std_logic := '0';
     signal cell_clear_ack : std_logic;
     signal fb_a_addr : natural range 0 to BMP_WORDS - 1 := 0;
+    signal fb_a_wdata : std_logic_vector(15 downto 0) :=
+        (others => '0');
+    signal fb_a_we : std_logic := '0';
     signal fb_a_data : std_logic_vector(15 downto 0) :=
         (others => '0');
     signal fb_b_addr : natural range 0 to BMP_WORDS - 1 := 0;
@@ -751,7 +788,6 @@ architecture rtl of f00_video_text is
     signal bmp_subx : natural range 0 to 2 := 0;
     signal bmp_suby : natural range 0 to 2 := 0;
     signal bmp_sx : natural range 0 to BMP_W - 1 := 0;
-    signal bmp_sy : natural range 0 to BMP_H - 1 := 0;
     signal bmp_in : std_logic := '0';
 
     -- bitmap pipeline, aligned with the text pipeline stages
@@ -811,12 +847,14 @@ begin
     fb_b_we <= RESET_N and (gfx_clear_busy_r or GFX_DATA_WE or
                (ram_b_we and not gfx_enable_r and
                 not gfx_steal));
-    ram_b_data <= fb_b_data;
 
-    -- scanout fetch address: scrolled column/row with wrap
+    -- scanout fetch address: scrolled column/row with wrap.
+    -- During a text clear, port A writes the second half of
+    -- the cells (see header), overriding fetch/debug.
     process(hcnt, vcnt, bmp_col, bmp_row,
             gfx_scroll_x_r, gfx_scroll_y_r,
-            DBG_REQ, DBG_ADDR, gfx_enable_r, ram_a_addr)
+            gfx_enable_r, ram_a_addr, fsm, fsm_addr,
+            blank_word, gfx_steal, RESET_N)
         variable sx : natural range 0 to 2 * BMP_W - 2;
         variable sy : natural range 0 to 2 * BMP_H - 2;
     begin
@@ -829,19 +867,19 @@ begin
             sy := sy - BMP_H;
         end if;
         bmp_sx <= sx;
-        bmp_sy <= sy;
-        -- port A: bitmap scanout, text cell fetch, or debug
-        if DBG_REQ = '1' then
-            if to_integer(unsigned(DBG_ADDR)) > 1999 then
-                fb_a_addr <= CELL_BASE + 1999;
-            else
-                fb_a_addr <= CELL_BASE +
-                    to_integer(unsigned(DBG_ADDR));
-            end if;
+        -- port A: clear second half, bitmap scanout, or
+        -- text cell fetch (ram_a_addr includes debug steal
+        -- and scroll-base translation)
+        fb_a_wdata <= blank_word;
+        if fsm = CLEAR_WR and gfx_enable_r = '0' then
+            fb_a_addr <= CELL_BASE + fsm_addr + 1000;
+            fb_a_we <= RESET_N and not gfx_steal;
         elsif gfx_enable_r = '1' then
             fb_a_addr <= sy * BMP_ROW_W + sx / 4;
+            fb_a_we <= '0';
         else
             fb_a_addr <= CELL_BASE + ram_a_addr;
+            fb_a_we <= '0';
         end if;
         if hcnt >= BMP_X_OFF and hcnt < BMP_X_OFF + 3 * BMP_W and
            vcnt < V_ACTIVE then
@@ -854,40 +892,52 @@ begin
     -- RAM addresses are combinational from counters/FSM state so
     -- the synchronous RAM read data aligns with the registered
     -- pipeline/FSM stage that consumes it.
-    process(hcnt, vcnt, DBG_REQ, DBG_ADDR)
+    -- logical cell index (scanout or debug) translated by
+    -- the scroll row offset to the physical cell index
+    process(hcnt, vcnt, DBG_REQ, DBG_ADDR, scroll_base_r)
         variable idx : natural range 0 to 1999;
+        variable phys : natural range 0 to 3919;
     begin
+        idx := 0;
         if DBG_REQ = '1' then
             if to_integer(unsigned(DBG_ADDR)) > 1999 then
-                ram_a_addr <= 1999;
+                idx := 1999;
             else
-                ram_a_addr <= to_integer(unsigned(DBG_ADDR));
+                idx := to_integer(unsigned(DBG_ADDR));
             end if;
-        else
-            if hcnt >= X_OFF and hcnt < X_OFF + 640 and
-               vcnt >= Y_OFF and vcnt < Y_OFF + 400 then
-                idx := ((vcnt - Y_OFF) / 16) * 80 +
-                       (hcnt - X_OFF) / 8;
-            else
-                idx := 0;
-            end if;
-            ram_a_addr <= idx;
+        elsif hcnt >= X_OFF and hcnt < X_OFF + 640 and
+              vcnt >= Y_OFF and vcnt < Y_OFF + 400 then
+            idx := ((vcnt - Y_OFF) / 16) * 80 +
+                   (hcnt - X_OFF) / 8;
         end if;
+        phys := idx + scroll_base_r;
+        if phys >= 2000 then
+            phys := phys - 2000;
+        end if;
+        ram_a_addr <= phys;
     end process;
 
-    process(fsm, op_r, fsm_addr)
+    process(fsm, op_r, fsm_addr, scroll_base_r)
+        variable phys : natural range 0 to 3919;
     begin
         case fsm is
-            when EXEC | PUT_WR | PUT_COMMIT =>
-                ram_b_addr <= to_integer(
-                    unsigned(op_r(29 downto 19)));
-            when SCROLL_RD =>
-                ram_b_addr <= fsm_addr + 80;
+            when EXEC | PUT_COMMIT =>
+                -- queued put: logical index translated by
+                -- the scroll row offset at execute time
+                phys := to_integer(
+                    unsigned(op_r(26 downto 16))) +
+                    scroll_base_r;
+                if phys >= 2000 then
+                    phys := phys - 2000;
+                end if;
+                ram_b_addr <= phys;
             when others =>
+                -- SCROLL_BLANK/CLEAR_WR: fsm_addr is already
+                -- the physical index
                 ram_b_addr <= fsm_addr;
         end case;
-        if fsm = PUT_COMMIT or fsm = SCROLL_COMMIT or
-           fsm = SCROLL_BLANK or fsm = CLEAR_WR then
+        if fsm = PUT_COMMIT or fsm = SCROLL_BLANK or
+           fsm = CLEAR_WR then
             ram_b_we <= '1';
         else
             ram_b_we <= '0';
@@ -898,7 +948,7 @@ begin
     gfx_steal <= '1' when gfx_clear_busy_r = '1' or
                  GFX_DATA_WE = '1' or gfx_hold_r > 0 else '0';
 
-    q_wr_en <= push_c when q_count < 256 else '0';
+    q_wr_en <= push_c when q_count < 64 else '0';
 
     -- Queue RAM: synchronous read at head, write at tail.
     -- Read-old on a same-address push/pop cannot happen:
@@ -919,34 +969,38 @@ begin
     process(PUTC_WE, PUTC_DATA, CTRL_WE, CTRL_WDATA,
             cursor_r, attr_r)
         variable v_cursor : natural range 0 to 4095;
+        variable v_row : natural range 0 to 24;
+        variable v_col : natural range 0 to 79;
     begin
+        -- one divider for both \n and \r (was /80 and mod 80
+        -- as separate circuits; logic fit, 24 Dec 2026)
+        v_row := cursor_r / 80;
+        v_col := cursor_r - v_row * 80;
         push_c <= '0';
         entry_c <= (others => '0');
         cursor_next_c <= cursor_r;
         cursor_we_c <= '0';
         if CTRL_WE = '1' and CTRL_WDATA(0) = '1' then
-            entry_c <= "11" & "00000000000" & attr_r &
-                       x"00" & "000";
+            entry_c <= '0' & "00000000000" & attr_r & x"01";
             push_c <= '1';
             cursor_next_c <= 0;
             cursor_we_c <= '1';
         elsif CTRL_WE = '1' and CTRL_WDATA(1) = '1' then
-            entry_c <= "10" & "00000000000" & attr_r &
-                       x"00" & "000";
+            entry_c <= '0' & "00000000000" & attr_r & x"00";
             push_c <= '1';
         elsif PUTC_WE = '1' then
             if PUTC_DATA = x"0A" then          -- \n
-                v_cursor := (cursor_r / 80 + 1) * 80;
+                v_cursor := (v_row + 1) * 80;
                 if v_cursor >= 2000 then
-                    entry_c <= "10" & "00000000000" & attr_r &
-                               x"00" & "000";
+                    entry_c <= '0' & "00000000000" & attr_r &
+                               x"00";  -- scroll
                     push_c <= '1';
                     v_cursor := v_cursor - 80;
                 end if;
                 cursor_next_c <= v_cursor;
                 cursor_we_c <= '1';
             elsif PUTC_DATA = x"0D" then       -- \r
-                cursor_next_c <= cursor_r - (cursor_r mod 80);
+                cursor_next_c <= cursor_r - v_col;
                 cursor_we_c <= '1';
             elsif PUTC_DATA = x"08" then       -- \b
                 if cursor_r > 0 then
@@ -962,16 +1016,16 @@ begin
                 cursor_we_c <= '1';
             elsif unsigned(PUTC_DATA) >= 16#20# then
                 if cursor_r = 1999 then
-                    entry_c <= "01" &
+                    entry_c <= '1' &
                         std_logic_vector(
                             to_unsigned(cursor_r, 11)) &
-                        attr_r & PUTC_DATA & "000";
+                        attr_r & PUTC_DATA;
                     cursor_next_c <= 1999 - 80 + 1;
                 else
-                    entry_c <= "00" &
+                    entry_c <= '1' &
                         std_logic_vector(
                             to_unsigned(cursor_r, 11)) &
-                        attr_r & PUTC_DATA & "000";
+                        attr_r & PUTC_DATA;
                     cursor_next_c <= cursor_r + 1;
                 end if;
                 push_c <= '1';
@@ -990,10 +1044,234 @@ begin
             USE_GOWIN_PRIMITIVES => USE_GOWIN_PRIMITIVES)
         port map (
             CLK => CLK,
-            A_ADDR => fb_a_addr, A_RDATA => fb_a_data,
+            A_ADDR => fb_a_addr, A_WDATA => fb_a_wdata,
+            A_WE => fb_a_we, A_RDATA => fb_a_data,
             B_ADDR => fb_b_addr, B_WDATA => fb_b_wdata,
             B_WE => fb_b_we, B_RDATA => fb_b_data);
     ram_a_data <= fb_a_data;
+
+    ------------------------------------------------------------------
+    -- Font ROM: one explicit Gowin DPB (776x16 packed, the
+    -- 26th BSRAM block) on the board; behavioural read of the
+    -- FONT constant in simulation. Same primitive shape and
+    -- INIT_RAM row mapping as f00_dp_ram16 (UG285): row r
+    -- holds words r*16..r*16+15, word k in bits 16k+15..16k,
+    -- word w = FONT(2w+1) & FONT(2w) (odd row high byte).
+    ------------------------------------------------------------------
+    font_addr_c <= glyph_index(ram_a_data(7 downto 0)) * 8 +
+                   p1_row / 2;
+    font_data <= font_word(15 downto 8) when p2_row mod 2 = 1
+                 else font_word(7 downto 0);
+
+    gen_font_behav : if not USE_GOWIN_PRIMITIVES generate
+    begin
+        process(CLK)
+        begin
+            if rising_edge(CLK) then
+                font_word <= FONT(font_addr_c * 2 + 1) &
+                             FONT(font_addr_c * 2);
+            end if;
+        end process;
+    end generate gen_font_behav;
+
+    gen_font_gowin : if USE_GOWIN_PRIMITIVES generate
+        -- Declaration per UG285 section 3.1, as in
+        -- f00_dp_ram.vhd; bound by GowinSynthesis.
+        component DPB is
+            generic (
+                BIT_WIDTH_0 : integer := 16;
+                BIT_WIDTH_1 : integer := 16;
+                READ_MODE0  : bit := '0';
+                READ_MODE1  : bit := '0';
+                WRITE_MODE0 : bit_vector := "00";
+                WRITE_MODE1 : bit_vector := "00";
+                BLK_SEL_0   : bit_vector := "000";
+                BLK_SEL_1   : bit_vector := "000";
+                RESET_MODE  : string := "SYNC";
+                INIT_RAM_00 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_01 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_02 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_03 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_04 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_05 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_06 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_07 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_08 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_09 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_0A : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_0B : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_0C : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_0D : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_0E : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_0F : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_10 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_11 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_12 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_13 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_14 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_15 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_16 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_17 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_18 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_19 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_1A : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_1B : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_1C : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_1D : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_1E : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_1F : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_20 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_21 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_22 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_23 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_24 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_25 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_26 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_27 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_28 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_29 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_2A : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_2B : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_2C : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_2D : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_2E : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_2F : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_30 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_31 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_32 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_33 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_34 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_35 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_36 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_37 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_38 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_39 : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_3A : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_3B : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_3C : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_3D : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_3E : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000";
+                INIT_RAM_3F : bit_vector := X"0000000000000000000000000000000000000000000000000000000000000000"
+            );
+            port (
+                DOA, DOB : out std_logic_vector(15 downto 0);
+                CLKA, CLKB, CEA, CEB, OCEA, OCEB,
+                RESETA, RESETB, WREA, WREB : in std_logic;
+                ADA, ADB   : in std_logic_vector(13 downto 0);
+                BLKSELA    : in std_logic_vector(2 downto 0);
+                BLKSELB    : in std_logic_vector(2 downto 0);
+                DIA, DIB   : in std_logic_vector(15 downto 0)
+            );
+        end component;
+
+        function font_init_row(row : natural)
+            return bit_vector is
+            variable r : bit_vector(255 downto 0) :=
+                (others => '0');
+            variable w : natural;
+        begin
+            for k in 0 to 15 loop
+                w := row * 16 + k;
+                if w < 776 then
+                    for b in 0 to 7 loop
+                        r(k * 16 + b) :=
+                            to_bit(FONT(w * 2)(b));
+                        r(k * 16 + 8 + b) :=
+                            to_bit(FONT(w * 2 + 1)(b));
+                    end loop;
+                end if;
+            end loop;
+            return r;
+        end function;
+
+        signal font_dob_unused : std_logic_vector(15 downto 0);
+    begin
+        u_font_dpb : DPB
+            generic map (
+                BIT_WIDTH_0 => 16, BIT_WIDTH_1 => 16,
+                READ_MODE0 => '0', READ_MODE1 => '0',
+                WRITE_MODE0 => "00", WRITE_MODE1 => "00",
+                BLK_SEL_0 => "000", BLK_SEL_1 => "000",
+                RESET_MODE => "SYNC",
+                    INIT_RAM_00 => font_init_row(0),
+                    INIT_RAM_01 => font_init_row(1),
+                    INIT_RAM_02 => font_init_row(2),
+                    INIT_RAM_03 => font_init_row(3),
+                    INIT_RAM_04 => font_init_row(4),
+                    INIT_RAM_05 => font_init_row(5),
+                    INIT_RAM_06 => font_init_row(6),
+                    INIT_RAM_07 => font_init_row(7),
+                    INIT_RAM_08 => font_init_row(8),
+                    INIT_RAM_09 => font_init_row(9),
+                    INIT_RAM_0A => font_init_row(10),
+                    INIT_RAM_0B => font_init_row(11),
+                    INIT_RAM_0C => font_init_row(12),
+                    INIT_RAM_0D => font_init_row(13),
+                    INIT_RAM_0E => font_init_row(14),
+                    INIT_RAM_0F => font_init_row(15),
+                    INIT_RAM_10 => font_init_row(16),
+                    INIT_RAM_11 => font_init_row(17),
+                    INIT_RAM_12 => font_init_row(18),
+                    INIT_RAM_13 => font_init_row(19),
+                    INIT_RAM_14 => font_init_row(20),
+                    INIT_RAM_15 => font_init_row(21),
+                    INIT_RAM_16 => font_init_row(22),
+                    INIT_RAM_17 => font_init_row(23),
+                    INIT_RAM_18 => font_init_row(24),
+                    INIT_RAM_19 => font_init_row(25),
+                    INIT_RAM_1A => font_init_row(26),
+                    INIT_RAM_1B => font_init_row(27),
+                    INIT_RAM_1C => font_init_row(28),
+                    INIT_RAM_1D => font_init_row(29),
+                    INIT_RAM_1E => font_init_row(30),
+                    INIT_RAM_1F => font_init_row(31),
+                    INIT_RAM_20 => font_init_row(32),
+                    INIT_RAM_21 => font_init_row(33),
+                    INIT_RAM_22 => font_init_row(34),
+                    INIT_RAM_23 => font_init_row(35),
+                    INIT_RAM_24 => font_init_row(36),
+                    INIT_RAM_25 => font_init_row(37),
+                    INIT_RAM_26 => font_init_row(38),
+                    INIT_RAM_27 => font_init_row(39),
+                    INIT_RAM_28 => font_init_row(40),
+                    INIT_RAM_29 => font_init_row(41),
+                    INIT_RAM_2A => font_init_row(42),
+                    INIT_RAM_2B => font_init_row(43),
+                    INIT_RAM_2C => font_init_row(44),
+                    INIT_RAM_2D => font_init_row(45),
+                    INIT_RAM_2E => font_init_row(46),
+                    INIT_RAM_2F => font_init_row(47),
+                    INIT_RAM_30 => font_init_row(48),
+                    INIT_RAM_31 => font_init_row(49),
+                    INIT_RAM_32 => font_init_row(50),
+                    INIT_RAM_33 => font_init_row(51),
+                    INIT_RAM_34 => font_init_row(52),
+                    INIT_RAM_35 => font_init_row(53),
+                    INIT_RAM_36 => font_init_row(54),
+                    INIT_RAM_37 => font_init_row(55),
+                    INIT_RAM_38 => font_init_row(56),
+                    INIT_RAM_39 => font_init_row(57),
+                    INIT_RAM_3A => font_init_row(58),
+                    INIT_RAM_3B => font_init_row(59),
+                    INIT_RAM_3C => font_init_row(60),
+                    INIT_RAM_3D => font_init_row(61),
+                    INIT_RAM_3E => font_init_row(62),
+                    INIT_RAM_3F => font_init_row(63))
+            port map (
+                DOA => font_word, DOB => font_dob_unused,
+                CLKA => CLK, CLKB => CLK,
+                CEA => '1', CEB => '1',
+                OCEA => '1', OCEB => '1',
+                RESETA => '0', RESETB => '0',
+                WREA => '0', WREB => '0',
+                ADA => std_logic_vector(
+                           to_unsigned(font_addr_c, 10)) &
+                       "0000",
+                ADB => (others => '0'),
+                BLKSELA => "000", BLKSELB => "000",
+                DIA => (others => '0'),
+                DIB => (others => '0'));
+    end generate gen_font_gowin;
 
     ------------------------------------------------------------------
     -- Bitmap registers + clear FSM. Simultaneous writes to
@@ -1124,7 +1402,7 @@ begin
     cell_clear_ack <= '1' when fsm = IDLE and
                       cell_clear_req_r = '1' and
                       gfx_enable_r = '0' else '0';
-    process(CLK, RESET_N, boot_clear_done_r)
+    process(CLK, RESET_N)
     begin
         if RESET_N = '0' then
             cursor_r <= 0;
@@ -1133,17 +1411,12 @@ begin
             q_tail <= (others => '0');
             q_count <= 0;
             overflow_r <= '0';
-            fsm_addr <= 0;
-            blank_word <= x"0720";
-            ram_b_wdata <= x"0720";
-            if boot_clear_done_r = '0' then
-                -- framebuffer init is zero, not blank cells:
-                -- clear the overlay once at configuration.
-                -- Later resets preserve the screen.
-                fsm <= CLEAR_WR;
-            else
-                fsm <= IDLE;
-            end if;
+            -- fsm/fsm_addr/boot_clear_done_r are reset
+            -- synchronously in the FSM process below: reading
+            -- boot_clear_done_r in this async branch made a
+            -- logical loop fsm -> boot_clear_done_r -> fsm
+            -- (Gowin AG0100/AG0101, EX4749/EX4387 sensitivity
+            -- warnings, 24 Dec 2026).
         elsif rising_edge(CLK) then
             if ATTR_WE = '1' then
                 attr_r <= ATTR_WDATA;
@@ -1165,7 +1438,7 @@ begin
             -- cycle (see queue declaration).
             if push_c = '1' and fsm = IDLE and q_count > 0 and
                gfx_enable_r = '0' and cell_clear_req_r = '0' then
-                if q_count < 256 then
+                if q_count < 64 then
                     q_tail <= q_tail + 1;
                     q_head <= q_head + 1;
                     -- count unchanged
@@ -1175,7 +1448,7 @@ begin
                     overflow_r <= '1';
                 end if;
             elsif push_c = '1' then
-                if q_count < 256 then
+                if q_count < 64 then
                     q_tail <= q_tail + 1;
                     q_count <= q_count + 1;
                 else
@@ -1188,6 +1461,31 @@ begin
                 q_count <= q_count - 1;
             end if;
 
+        end if;
+    end process;
+
+    -- Operation FSM, synchronous reset (see above): reset
+    -- restarts the boot clear only if it never finished;
+    -- later resets preserve the screen. fb_b_we is gated by
+    -- RESET_N, so the one-cycle reset latency writes nothing.
+    -- blank_word/ram_b_wdata keep declaration init x"0720"
+    -- (async-reset assignment warned DI0002); no queued op
+    -- can change them before boot clear finishes, and later
+    -- clears preload them.
+    process(CLK)
+    begin
+        if rising_edge(CLK) then
+            if RESET_N = '0' then
+                fsm_addr <= 0;
+                if boot_clear_done_r = '0' then
+                    -- framebuffer init is zero, not blank
+                    -- cells: clear the overlay once at
+                    -- configuration
+                    fsm <= CLEAR_WR;
+                else
+                    fsm <= IDLE;
+                end if;
+            else
             ------------------------------------------------------
             -- operation FSM. q_rdata is the synchronous queue
             -- read of q_head, valid while IDLE with q_count > 0
@@ -1198,6 +1496,7 @@ begin
                 when IDLE =>
                     if cell_clear_req_r = '1' then
                         fsm_addr <= 0;
+                        scroll_base_r <= 0;
                         blank_word <= attr_r & x"20";
                         ram_b_wdata <= attr_r & x"20";
                         fsm <= CLEAR_WR;
@@ -1207,75 +1506,84 @@ begin
                 when QFETCH =>
                     -- q_rdata now holds the popped entry
                     op_r <= q_rdata;
-                    blank_word <= q_rdata(18 downto 11) & x"20";
+                    blank_word <= q_rdata(15 downto 8) & x"20";
                     fsm <= EXEC;
                 when EXEC =>
                     if gfx_steal = '0' then
-                        case op_r(31 downto 30) is
-                            when "00" | "01" =>  -- put [then scroll]
-                                ram_b_wdata <=
-                                    op_r(18 downto 11) &
-                                    op_r(10 downto 3);
-                                fsm <= PUT_COMMIT;
-                            when "10" =>         -- scroll
-                                fsm_addr <= 0;
-                                fsm <= SCROLL_RD;
-                            when others =>       -- clear
-                                fsm_addr <= 0;
-                                ram_b_wdata <= blank_word;
-                                fsm <= CLEAR_WR;
-                        end case;
-                    end if;
-                when PUT_WR =>
-                    fsm <= PUT_COMMIT;  -- unused, kept for enum
-                when PUT_COMMIT =>
-                    if gfx_steal = '0' then
-                        if op_r(31 downto 30) = "01" then
+                        if op_r(27) = '1' then  -- put
+                            ram_b_wdata <= op_r(15 downto 0);
+                            fsm <= PUT_COMMIT;
+                        elsif op_r(0) = '0' then  -- scroll
+                            -- row-offset scroll: advance the
+                            -- base, blank the new bottom row
+                            -- (physical start below)
+                            -- new bottom row is the old top
+                            -- row: physical start = old base
+                            fsm_addr <= scroll_base_r;
+                            if scroll_base_r = 1920 then
+                                scroll_base_r <= 0;
+                            else
+                                scroll_base_r <=
+                                    scroll_base_r + 80;
+                            end if;
+                            blank_cnt <= 0;
+                            ram_b_wdata <= blank_word;
+                            fsm <= SCROLL_BLANK;
+                        else                      -- clear
                             fsm_addr <= 0;
-                            fsm <= SCROLL_RD;
-                        else
-                            fsm <= IDLE;
+                            scroll_base_r <= 0;
+                            ram_b_wdata <= blank_word;
+                            fsm <= CLEAR_WR;
                         end if;
                     end if;
-                when SCROLL_RD =>
-                    -- ram_b_addr presents fsm_addr + 80 (one row)
+                when PUT_COMMIT =>
                     if gfx_steal = '0' then
-                        fsm <= SCROLL_WR;
-                    end if;
-                when SCROLL_WR =>
-                    ram_b_wdata <= ram_b_data;
-                    fsm <= SCROLL_COMMIT;
-                when SCROLL_COMMIT =>
-                    if gfx_steal = '0' then
-                        if fsm_addr = 1919 then
-                            fsm_addr <= 1920;
+                        if op_r(26 downto 16) =
+                           std_logic_vector(
+                               to_unsigned(1999, 11)) then
+                            -- put at last cell: then scroll
+                            -- (the put itself wrote with the
+                            -- old base this cycle)
+                            -- new bottom row is the old top
+                            -- row: physical start = old base
+                            fsm_addr <= scroll_base_r;
+                            if scroll_base_r = 1920 then
+                                scroll_base_r <= 0;
+                            else
+                                scroll_base_r <=
+                                    scroll_base_r + 80;
+                            end if;
+                            blank_cnt <= 0;
                             ram_b_wdata <= blank_word;
                             fsm <= SCROLL_BLANK;
                         else
-                            fsm_addr <= fsm_addr + 1;
-                            fsm <= SCROLL_RD;
+                            fsm <= IDLE;
                         end if;
                     end if;
                 when SCROLL_BLANK =>
                     ram_b_wdata <= blank_word;
                     if gfx_steal = '0' then
-                        if fsm_addr = 1999 then
+                        if blank_cnt = 79 then
                             fsm <= IDLE;
                         else
                             fsm_addr <= fsm_addr + 1;
+                            blank_cnt <= blank_cnt + 1;
                         end if;
                     end if;
                 when CLEAR_WR =>
+                    -- two cells per clock: port B writes
+                    -- fsm_addr, port A fsm_addr + 1000
                     ram_b_wdata <= blank_word;
                     if gfx_steal = '0' then
-                        if fsm_addr = 1999 then
+                        if fsm_addr = 999 then
                             boot_clear_done_r <= '1';
                             fsm <= IDLE;
                         else
                             fsm_addr <= fsm_addr + 1;
                         end if;
                     end if;
-            end case;
+                end case;
+            end if;
             end if;
         end if;
     end process;
@@ -1407,8 +1715,9 @@ begin
             if dbg_pending = '1' then
                 DBG_DATA <= ram_a_data;
             end if;
-            font_data <= FONT(glyph_index(cell(7 downto 0)) * 16 +
-                              p1_row);
+            -- font ROM address is combinational from
+            -- ram_a_data/p1_row (font_addr_c below); its
+            -- synchronous output lands in this stage
             p2_attr <= cell(15 downto 8);
             p2_charx <= p1_charx;
             p2_row <= p1_row;

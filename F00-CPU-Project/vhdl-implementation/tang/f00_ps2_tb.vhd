@@ -23,6 +23,7 @@ architecture sim of f00_ps2_tb is
     signal ps2_clk, ps2_data : std_logic := '1';
     signal raw_data, ascii_data, count : std_logic_vector(7 downto 0);
     signal raw_pop, ascii_pop, clear : std_logic := '0';
+    signal raw_req : std_logic := '0';
     signal ready, overflow, frame_error, error_sticky : std_logic;
 begin
     clk <= not clk after 5 ns;
@@ -31,7 +32,8 @@ begin
         generic map (FIFO_DEPTH => 32, TIMEOUT_CYCLES => 5000)
         port map (CLK => clk, RESET_N => reset_n,
                   PS2_CLK => ps2_clk, PS2_DATA => ps2_data,
-                  RAW_DATA => raw_data, RAW_POP => raw_pop,
+                  RAW_DATA => raw_data, RAW_REQ => raw_req,
+                  RAW_POP => raw_pop,
                   READY => ready, OVERFLOW => overflow,
                   COUNT => count,
                   ASCII_DATA => ascii_data, ASCII_POP => ascii_pop,
@@ -118,6 +120,20 @@ begin
             tick(4);
         end procedure;
 
+        -- RAW_DATA is guaranteed only while RAW_REQ='1'
+        -- (shared FIFO read port, 24 Dec 2026)
+        procedure check_raw(expect : std_logic_vector(7 downto 0);
+                            msg : string) is
+        begin
+            raw_req <= '1';
+            tick(1);
+            check(raw_data = expect,
+                  msg & " raw=" & to_hstring(raw_data) &
+                  " want " & to_hstring(expect));
+            raw_req <= '0';
+            tick(1);
+        end procedure;
+
         procedure check_ascii(expect : std_logic_vector(7 downto 0);
                               msg : string) is
         begin
@@ -132,7 +148,7 @@ begin
         reset_n <= '1';
         tick(4);
         check(ready = '0', "not ready at reset");
-        check(raw_data = x"00", "raw 0 when empty");
+        check_raw(x"00", "raw 0 when empty");
         check(ascii_data = x"00", "ascii 0 when empty");
 
         ----------------------------------------------------------
@@ -141,14 +157,14 @@ begin
         send_make_break(x"1C");
         check(ready = '1', "ready after a");
         check(count = x"03", "count 3");
-        check(raw_data = x"1C", "raw head 1C");
+        check_raw(x"1C", "raw head 1C");
         pulse_raw_pop;
-        check(raw_data = x"F0", "raw head F0");
+        check_raw(x"F0", "raw head F0");
         pulse_raw_pop;
-        check(raw_data = x"1C", "raw head 1C again");
+        check_raw(x"1C", "raw head 1C again");
         pulse_raw_pop;
         check(ready = '0', "empty after pops");
-        check(raw_data = x"00", "raw 0 after pops");
+        check_raw(x"00", "raw 0 after pops");
 
         ----------------------------------------------------------
         -- ASCII: plain 'a', break consumed with it

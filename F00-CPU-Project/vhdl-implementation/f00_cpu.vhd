@@ -211,6 +211,14 @@ begin
             DATA_WRITE => data_write,
             DATA_PADDR => data_paddr, DATA_FAULT => data_fault,
             ENTRY_INDEX => sr3(8 downto 0),
+            -- ENTRY_RDATA shares the MMU translation read
+            -- ports (see f00_mmu.vhd): it is sampled only in
+            -- SUPERSWAP3/SR4, exactly when entry_write is on,
+            -- and no translation is sampled that cycle
+            -- (code fault latches in IFETCH2/LOADIMM2, data
+            -- fault in LOAD3/STORE3, DMEM_WE is off here
+            -- unless trap_push, which bypasses via SR1).
+            ENTRY_READ => entry_write,
             ENTRY_WRITE => entry_write,
             ENTRY_WDATA => reg_b, ENTRY_RDATA => mmu_rdata);
 
@@ -358,7 +366,8 @@ begin
                             pc <= std_logic_vector(unsigned(pc) + 2);
                         end if;
                     when ST_ADD3 | ST_SUB3 =>
-                        usr(0) <= alu_c; usr(1) <= alu_z; usr(2) <= alu_v;
+                        usr <= (15 downto 3 => '0') &
+                               alu_v & alu_z & alu_c;
                         pc <= std_logic_vector(unsigned(pc) + 1);
                     when ST_AND3 | ST_OR3 | ST_NOT3 =>
                         usr(1) <= alu_z;

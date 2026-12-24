@@ -1,5 +1,7 @@
 // f00 Tang Nano 9K pin constraints (GW1NR-LV9QN88PC6/I5, QN88).
-// Top entity: f00_tang_top. Sources and verification status for
+// Top entity: f00_tang_top, or f00_tang_trial_top for fit/PnR
+// trials -- both expose identical pin names, so this file
+// applies unchanged to either. Sources and verification status for
 // every pin are tabulated in tang/README.md ("Pin sources").
 // Summary: clock/UART/LEDs/buttons/HDMI/TF pins cross-checked
 // against the Sipeed schematic (Tang_Nano_9K_3672) net names and
@@ -56,18 +58,32 @@ IO_PORT "PS2_CLK" IO_TYPE=LVCMOS33 PULL_MODE=UP;
 IO_LOC  "PS2_DATA" 26;
 IO_PORT "PS2_DATA" IO_TYPE=LVCMOS33 PULL_MODE=UP;
 
-// HDMI TMDS differential pairs. Only the P side is a top-level
-// port; the pair syntax "P,N" tells Gowin the ELVDS_OBUF OB
-// output belongs on the N pin. Clock 69/68, blue 71/70,
-// green 73/72, red 75/74 (Sipeed HDMI example hdmi.cst).
-IO_LOC  "TMDS_CLK_P" 69,68;
-IO_PORT "TMDS_CLK_P" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
-IO_LOC  "TMDS_D_P[0]" 71,70;
-IO_PORT "TMDS_D_P[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
-IO_LOC  "TMDS_D_P[1]" 73,72;
-IO_PORT "TMDS_D_P[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
-IO_LOC  "TMDS_D_P[2]" 75,74;
-IO_PORT "TMDS_D_P[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+// HDMI TMDS differential pairs. BOTH sides are top-level ports
+// (TMDS_*_P driven by ELVDS_OBUF O, TMDS_*_N by its OB) and
+// each is constrained to its own pin. IO_PORT is P-side only
+// with IO_TYPE=LVCMOS33D (differential): LVCMOS33 on all eight
+// failed PnR CT1109 (illegal on ELVDS pins, repack8), and
+// LVCMOS33D on both sides failed CT1000 (N constraint defined
+// again -- the P-side differential constraint claims the pair).
+// Do NOT go back to
+// P-only ports with pair syntax "69,68": repack7 synthesis
+// passed but PnR failed ERROR PA2014 "Pin(OB) of
+// gen_gowin.buf_clk/buf_b/buf_g/buf_r (ELVDS_OBUF) does not
+// connect to port" -- OB must reach a top-level port.
+// Clock P/N 69/68, blue 71/70, green 73/72, red 75/74
+// (Sipeed HDMI example hdmi.cst).
+IO_LOC  "TMDS_CLK_P" 69;
+IO_PORT "TMDS_CLK_P" IO_TYPE=LVCMOS33D PULL_MODE=NONE DRIVE=8;
+IO_LOC  "TMDS_CLK_N" 68;
+IO_LOC  "TMDS_D_P[0]" 71;
+IO_PORT "TMDS_D_P[0]" IO_TYPE=LVCMOS33D PULL_MODE=NONE DRIVE=8;
+IO_LOC  "TMDS_D_N[0]" 70;
+IO_LOC  "TMDS_D_P[1]" 73;
+IO_PORT "TMDS_D_P[1]" IO_TYPE=LVCMOS33D PULL_MODE=NONE DRIVE=8;
+IO_LOC  "TMDS_D_N[1]" 72;
+IO_LOC  "TMDS_D_P[2]" 75;
+IO_PORT "TMDS_D_P[2]" IO_TYPE=LVCMOS33D PULL_MODE=NONE DRIVE=8;
+IO_LOC  "TMDS_D_N[2]" 74;
 
 // Six onboard LEDs, active low, 1.8 V bank. Pin 12 is skipped
 // in the board routing (10, 11, 13, 14, 15, 16).

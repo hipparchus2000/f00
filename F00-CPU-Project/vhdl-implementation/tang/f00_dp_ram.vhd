@@ -17,8 +17,11 @@
 --
 -- Contract (both branches):
 --   * DEPTH words x 16 bits, addresses 0..DEPTH-1.
---   * Port A: synchronous read. Port B: synchronous read +
---     write (B_WE). Read data is valid the cycle after the
+--   * Port A: synchronous read, optional write (A_WE,
+--     default off; used by the video clear FSM to write
+--     two cells per clock, 24 Dec 2026). Port B:
+--     synchronous read + write (B_WE). Read data is valid
+--     the cycle after the
 --     address is presented (1-cycle latency), every cycle,
 --     no enables.
 --   * A write and a read of the same address in the same
@@ -82,6 +85,9 @@ entity f00_dp_ram16 is
     port (
         CLK     : in  std_logic;
         A_ADDR  : in  natural range 0 to DEPTH - 1;
+        A_WDATA : in  std_logic_vector(15 downto 0) :=
+            (others => '0');
+        A_WE    : in  std_logic := '0';
         A_RDATA : out std_logic_vector(15 downto 0);
         B_ADDR  : in  natural range 0 to DEPTH - 1;
         B_WDATA : in  std_logic_vector(15 downto 0);
@@ -168,6 +174,9 @@ begin
             if rising_edge(CLK) then
                 if B_WE = '1' then
                     mem(B_ADDR) <= B_WDATA;
+                end if;
+                if A_WE = '1' then
+                    mem(A_ADDR) <= A_WDATA;
                 end if;
                 a_rdata_i <= mem(A_ADDR);
                 b_rdata_i <= mem(B_ADDR);
@@ -278,6 +287,7 @@ begin
         signal b_chunk_data : chunk_data_t :=
             (others => (others => '0'));
         signal b_we_chunk : std_logic_vector(NCHUNK - 1 downto 0);
+        signal a_we_chunk : std_logic_vector(NCHUNK - 1 downto 0);
         signal a_sel_r : natural range 0 to NCHUNK - 1 := 0;
         signal b_sel_r : natural range 0 to NCHUNK - 1 := 0;
     begin
@@ -304,6 +314,8 @@ begin
         gen_chunks : for i in 0 to NCHUNK - 1 generate
             b_we_chunk(i) <= B_WE when
                 B_ADDR / CHUNK_WORDS = i else '0';
+            a_we_chunk(i) <= A_WE when
+                A_ADDR / CHUNK_WORDS = i else '0';
             u_dpb : DPB
                 generic map (
                     BIT_WIDTH_0 => 16, BIT_WIDTH_1 => 16,
@@ -382,7 +394,8 @@ begin
                     CEA => '1', CEB => '1',
                     OCEA => '1', OCEB => '1',
                     RESETA => '0', RESETB => '0',
-                    WREA => '0', WREB => b_we_chunk(i),
+                    WREA => a_we_chunk(i),
+                    WREB => b_we_chunk(i),
                     ADA => std_logic_vector(to_unsigned(
                                A_ADDR mod CHUNK_WORDS, 10)) &
                            "0000",
@@ -390,7 +403,7 @@ begin
                                B_ADDR mod CHUNK_WORDS, 10)) &
                            "0000",
                     BLKSELA => "000", BLKSELB => "000",
-                    DIA => (others => '0'), DIB => B_WDATA);
+                    DIA => A_WDATA, DIB => B_WDATA);
         end generate gen_chunks;
     end generate gen_gowin;
 end architecture rtl;

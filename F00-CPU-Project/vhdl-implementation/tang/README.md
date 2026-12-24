@@ -12,13 +12,59 @@ inference maps **none** of the true-dual-port RAMs (two read
 ports + one write) to BSRAM -- framebuffer, byte-lane/depth-half
 splits, a 1024×16 chunk array and a 500×16 cell lane all fell
 back to DFFs -- so every dual-port RAM is now an explicit Gowin
-DPB primitive via `f00_dp_ram16` (`f00_dp_ram.vhd`), awaiting a
-re-run to prove it. BSRAM repacking (24 Dec 2026) brings the
-explicit count to 25 of 26 blocks: see "BSRAM block count"
-below. No
-place-and-route or real hardware yet. The other vendor-specific
-parts (rPLL wrappers, OSER10/ELVDS serialisers, PSRAM IP
-adapter) are written from Gowin documentation and marked
+DPB primitive via `f00_dp_ram16` (`f00_dp_ram.vhd`). BSRAM
+repacking (24 Dec 2026) plus the font ROM as an explicit DPB
+bring the explicit count to 26 of 26 blocks: see "BSRAM
+block count" below. Logic then overflowed (11200/8640 at
+repack3); the measured hog was the MMU (4100 LUT in context
+-- async-reset tables blocked SSRAM inference), fixed by
+no-reset tables + separate valid bits (see "Logic fit").
+Repack4 then hit the SSRAM cap instead (ERROR RP0002:
+272 SSRAM vs 270 max). Repack5 (HDMI audio FIFO single
+read port, video queue entry 32->28 bits) measured
+**8841/8640 logic (6737 LUT + 484 ALU + 270 SSRAM)**,
+ERROR RP0006: SSRAM exactly at the 270 cap, not the
+240 expected -- an unaccounted +30 SSRAM the mapper
+fills in when there is room (see "Logic fit"). Repack6
+structural shave (queue 64, row-offset scroll, MMU
+valid-in-RAM, serialised HDMI packet build, ranged
+arithmetic; see "Logic fit") **synthesis PASSED in Gowin:
+7518/8640 logic (5626 LUT + 416 ALU + 246 SSRAM), BSRAM
+26/26, SSRAM 246/270, registers 2192.** Repack7 synthesis
+then also passed with the repack6 `hdr_r[3]` latch gone, and
+place-and-route was attempted for the first time: it failed
+**ERROR PA2014 — Pin(OB) of
+`gen_gowin.buf_clk/buf_b/buf_g/buf_r` (ELVDS_OBUF) does not
+connect to port.** Cause: only the TMDS P sides were
+top-level ports; each ELVDS_OBUF OB drove an internal signal,
+relying on `.cst` pair syntax (`IO_LOC "TMDS_CLK_P" 69,68`)
+to claim the N pin. Fix (in tree, awaiting PnR rerun): both
+sides are now explicit top-level ports end to end —
+`f00_tmds_out` OB → `TMDS_CLK_N`/`TMDS_D_N[0..2]` →
+`f00_tang_top` → `f00_tang_trial_top`, no intermediate
+signals — and `f00_tang.cst` constrains each P and N port to
+its own pin (clock 69/68, blue 71/70, green 73/72, red
+75/74). The simulation serialiser drives N as the exact
+complement of P, checked in `f00_tang_tb`; GHDL
+`f00_tang_tb` + `f00_video_tb` pass with the fix. Repack8
+(24 Dec 2026) then cleared PA2014 but PnR stopped on
+CT1109: `IO_TYPE=LVCMOS33` is illegal on the ELVDS TMDS
+pins. `LVCMOS33D` on both sides stopped on CT1000 (N
+constraint defined again); the working form is P-side-only
+`IO_PORT ... IO_TYPE=LVCMOS33D` with individual `IO_LOC`
+for both P and N. With that, **place-and-route PASSED and
+a bitstream was generated** (faster PnR 0/0/0, trial top,
+PSRAM stubbed): logic 7600/8640 (88%), LUT/ALU/ROM16
+6124 (5618/506/0), SSRAM 246, registers 2192/6693,
+BSRAM 26/26, DSP 4/10, `.fs` 3,558,476 bytes, not
+programmed. **Timing FAILED**: CLK27 Fmax 10.185 MHz vs
+27 MHz constraint, 2694 setup-violated endpoints, TNS
+-85928.766 ns, hold clean. No timing closure or real
+hardware yet; next is timing (multicycle/gated-CPU-clock
+constraints and/or pipelining the long CLK27 paths). The other
+vendor-specific parts (rPLL wrappers, OSER10/ELVDS
+serialisers, PSRAM IP adapter) are written from Gowin
+documentation and marked
 UNVERIFIED in the source. The bring-up checklist at the end is
 the path from here to a working board; do not skip the PSRAM
 and clock items.
@@ -107,13 +153,22 @@ done here.
 putc semantics match the simulator exactly (`\n \r \b \t`,
 controls ignored, scroll at bottom, new line blanked with current
 attribute, clear fills with current attribute and homes the
-cursor). Scroll/clear execute as queued operations over a packed
-cell RAM (4 cells/64-bit word): scroll ≈3840 clocks, clear ≈2000.
-Cursor/attribute registers update immediately and queued ops
-carry their target index, so software-visible state is never
-behind the queue; the 256-entry queue absorbs a full scroll of
-unrolled STOREs. Overflow drops the op and sticks a flag wired
-to LED4 (no contract status bit exists for it).
+cursor). Scroll/clear execute as queued operations over the
+cell RAM: scroll is a row-offset change (scanout/put/debug
+addresses translate by the physical row of logical row 0)
+plus blanking the new bottom row, ≈85 clocks (it copied
+1920 cells, ≈5760 clocks, until 24 Dec 2026); clear writes
+2000 cells two per clock over both RAM ports, ≈1000 clocks
+(scanout fetch overridden meanwhile; DBG reads invalid
+during a clear). Cursor/attribute registers update
+immediately and queued ops carry their logical target
+index, translated at execute time, so software-visible
+state is never behind the queue; the 64-entry queue
+(logic fit, 24 Dec 2026) absorbs the ~42 puts a clear's
+worth of unrolled STOREs generates at CPU putc rate
+(~24 clocks/char); overflow drops ops and sticks
+OVERFLOW (LED4; no contract status bit exists for it).
+Reset preserves the screen and the row offset.
 
 Font: 8×16 glyphs for ASCII `0x20`–`0x7E` plus £ (`0xA3`) and ¬
 (`0xAC`), the two Latin-1 characters UK translation can produce;
@@ -137,7 +192,11 @@ A CONSOLE read landing mid-scan returns 0 and consumes nothing —
 the one deliberate deviation from the simulator's instant
 translation; polling software recovers on the next read, and in
 practice the scan (≤32 clocks) finishes long before software
-looks, since keyboard bytes arrive milliseconds apart.
+looks, since keyboard bytes arrive milliseconds apart. The
+FIFO has one read port shared by KB_DATA and the scanner
+(24 Dec 2026 logic fit): the SoC asserts RAW_REQ while
+KB_DATA is addressed, pausing the scanner, so KB_DATA reads
+are exact; RAW_DATA is only guaranteed under RAW_REQ.
 
 Electrically PS/2 is 5 V open-collector and the FPGA pins are
 3.3 V: use a level shifter, or pull-ups to 3.3 V only (most
@@ -241,7 +300,7 @@ net names and at least one independent constraint file/example.
 | BTN_USER_N | 3 | Verified — schematic PIN3 BUTTON_S1, 1.8 V |
 | UART_TXD / RXD | 17 / 18 | Verified — BL702 bridge, multiple examples |
 | SD_SCLK/MOSI/CS_N/MISO | 36/37/38/39 | Verified — schematic PIN36_TF_SCLK, PIN37_TF_MOSI, PIN38_TF_CS, PIN39_TF_MISO |
-| TMDS clock/blue/green/red P,N | 69,68 / 71,70 / 73,72 / 75,74 | Verified — Sipeed HDMI example `hdmi.cst`, schematic HDMI_D0/D1/D2/CK |
+| TMDS clock/blue/green/red P,N (`TMDS_CLK_P/N`, `TMDS_D_P/N[0..2]`) | 69,68 / 71,70 / 73,72 / 75,74 | Verified — Sipeed HDMI example `hdmi.cst`, schematic HDMI_D0/D1/D2/CK. Both P and N are explicit top-level ports constrained pin-by-pin; P-only ports + `.cst` pair syntax failed PnR PA2014 at repack7 |
 | LED_N[0..5] | 10,11,13,14,15,16 | Verified — Sipeed LED example; active low; 1.8 V bank |
 | PS2_CLK / PS2_DATA | 25 / 26 | **Chosen** GPIO-header pins, verified only as 3.3 V header GPIO (shared with USB D−/D+ header function in some designs — don't combine). Not a board function. Level-shift (see Keyboard) |
 | PSRAM | — | No pins: die-stacked, via Gowin IP. Any GPIO assignment in the pin report means the wrong architecture was built |
@@ -368,24 +427,27 @@ RAMs are therefore explicit DPB primitives now
 (`f00_dp_ram16`, UG285 configuration: 16-bit ports, bypass
 read, normal write, `INIT_RAM_00..3F` built from the init
 value / sparse boot package). A Gowin re-run must confirm
-25 DPB and no RAM-shaped DFF fallback.
+26 DPB and no RAM-shaped DFF fallback.
 
-### BSRAM block count -- repacked to 25 of 26
+### BSRAM block count -- 26 of 26
 
 One DPB is 1024×16 (16 Kbit used of the 18 Kbit block).
-Main RAM (16) + framebuffer (9) alone use 25 of the
-GW1NR-9C's **26 BSRAM blocks (468 Kbit)**, so everything
-else must stay out of BSRAM:
+Main RAM (16) + framebuffer (9) + font ROM (1) use all
+**26 BSRAM blocks (468 Kbit)**, so everything else must
+stay out of BSRAM (small FIFOs/tables carry
+`syn_ramstyle="distributed_ram"`; PS/2 took a BSRAM block
+in standalone synthesis before that was forced):
 
 | RAM | Shape | BSRAM |
 |---|---|---:|
 | Main RAM | 16384×16 explicit DPB | 16 |
 | Framebuffer + cell overlay | 8960×16 explicit DPB | 9 |
+| Font ROM | 776×16 explicit DPB (2 glyph rows/word) | 1 |
 | Text cells | 2000×16 in framebuffer words 6960..8959 | 0 |
-| Video queue | 256×32 distributed RAM (`syn_ramstyle`) | 0 |
-| Font ROM | 1552×8 distributed ROM (`syn_romstyle`) | 0 |
+| Video queue | 64×28 distributed RAM (`syn_ramstyle`) | 0 |
 | SD block buffer | 512×8 distributed RAM (`syn_ramstyle`) | 0 |
-| **Total explicit** | | **25** |
+| MMU tables | 2×256×10 distributed RAM (16 banks × 16) | 0 |
+| **Total explicit** | | **26** |
 
 The cell overlay is the price: text and bitmap are
 mode-exclusive, bitmap writes destroy the text screen, and
@@ -396,37 +458,188 @@ the text screen. Text queue operations are held while
 bitmap mode is on; GFX_DATA writes in text mode steal
 framebuffer port B from the text FSM for a cycle (it
 retries; any GFX register access holds port B for
-32 clocks so GFX_DATA readback stays valid). Scroll/clear are now
-cell-by-cell (~3840/~2000 clocks, was ~1000/~500 packed).
-One BSRAM block is spare for inference surprises (MMU
-tables, register file, FIFOs are async-read/register
-shapes, but only a Gowin run proves none takes a block).
+32 clocks so GFX_DATA readback stays valid). Scroll is a
+row-offset change + bottom-row blank (~85 clocks) and clear
+writes two cells per clock over both ports (~1000 clocks),
+both 24 Dec 2026 logic fit.
+No BSRAM block is spare: any inference surprise taking a
+block (register file, FIFOs) overflows BSRAM, which is why
+the small RAMs are pinned to distributed RAM above; only a
+Gowin run proves none takes a block. The font DPB is
+explicit because `syn_romstyle="block_ram"` on the FONT
+constant was ignored (no extraction in the synthesis log,
+font stayed in LUTs).
 Behavioural PSRAM would add 8 DPB and is never for the
 board; the fit trial stubs the PSRAM window
 (`f00_tang_trial_top`, `PSRAM_ENABLE=false`) because the
 Gowin PSRAM IP is not generated yet. A future 18-bit
 packed framebuffer (8 DPB) plus a separate 2000×16 cell
-RAM (2 DPB) would restore simultaneous text+bitmap at
-26/26 with no spare.
+RAM (2 DPB) would restore simultaneous text+bitmap, but
+with the font DPB that is now 27/26 -- something else
+would have to give.
 
-LUTs: CPU+SD+UART and video/TMDS/keyboard are each modest
-hundreds-to-low-thousands; Gowin's guide quotes ~1004 LUT for a
-16-bit PSRAM HS configuration on GW1NR-9. Total plausibly
-**3.5k–5.5k of 8,640 LUT4** — but only a Gowin run proves
-fit and 27/81/135 MHz timing, and BSRAM blocks gate first.
+### Logic fit -- measured components (24 Dec 2026)
+
+Gowin logic total = LUT + ALU + 6×SSRAM. Repack3 trial:
+**11200/8640** (9485 LUT + 479 ALU + 206 SSRAM), error
+RP0006. Measured components (standalone/variant synthesis;
+`tang/f00_fit_variants.vhd` holds the video and no-video
+SoC tops for re-measurement):
+
+| Component | LUT | ALU | SSRAM | Logic |
+|---|---:|---:|---:|---:|
+| CPU top (incl. MMU) | 5191 | 64 | 36 | 5471 |
+| — of which MMU in context | 4100 | — | — | ~4100 |
+| — MMU standalone | 389 | — | 192 | 1541 |
+| SD card | 718 | — | 64 | 1102 |
+| HDMI audio | 790 | 12 | 32 | 994 |
+| AY synth | 602 | 136 | — | 738 |
+| PS/2 keyboard | 267 | 25 | 8 | 340 |
+| UART | 69 | — | — | 69 |
+| Video + SoC glue + serialisers | unmeasured | | | rest |
+
+The MMU was the hog: async-reset page tables mapped to
+registers+muxes in context (2560 regs) while standalone
+they inferred SSRAM. Fix (in `f00_mmu.vhd`): page/perm
+bits in no-reset distributed RAM, valid bits in separate
+async-reset vectors (reset still invalidates all entries),
+and ENTRY_RDATA shares the translation read ports instead
+of replicating the tables for a third port (192→96 SSRAM
+expected). Expected MMU ≈ 96 SSRAM (576 logic) + valid
+muxes, saving roughly 3300 logic; font ROM to explicit
+DPB saves its LUT ROM on top. Target ≤8000 logic with
+margin; only the Gowin re-run proves it. PSRAM IP
+(~1004 LUT per Gowin's guide for 16-bit HS) is **not** in
+the trial total and will need its own headroom.
+
+Repack4 (that fix) instead overflowed **SSRAM: 272 vs
+270 max** (RP0002, before any logic total). SSRAM is
+16×4, so one read port costs (depth/16)×ceil(width/4),
+and extra async read ports replicate the RAM. The 272
+reconciles exactly:
+
+| RAM | Shape × read ports | SSRAM |
+|---|---|---:|
+| MMU tables | 2× 256×9 ×1 | 96 |
+| SD block buffer | 512×8 ×1 | 64 |
+| Video queue | 128×32 ×1 | 64 |
+| HDMI audio FIFO | 16×32 ×4 (head..head+3 in one cycle) | 32 |
+| PS/2 FIFO | 32×8 ×2 (raw + scanner) | 8 |
+| UART TX FIFO | 64×8 ×1 | 8 |
+| **Total** | | **272** |
+
+(Register file and AY regs have async reset, so they map
+to registers+muxes, not SSRAM.) Two no-depth-loss fixes,
+expected **-32 → ~240/270** (logic equivalent -192):
+
+- HDMI audio FIFO: prefetch the ≤4 packet samples one
+  per clock at H=724..727 into registers, latch the
+  packet at H=728 (symbols start 734; invisible on the
+  wire) -- one read port, 32→8 SSRAM. Take decision
+  still snapshot at H=724; a push into a full FIFO at
+  H=724..727 now drops where it was accepted against
+  the same-cycle pop at H=724 (full needs sustained
+  over-supply; drain is ~2.6× the 48 kHz supply).
+- Video queue entry 32→28 bits, 64→56 SSRAM (width
+  29..32 all cost 8 SSRAM per 16 entries, 28 costs 7).
+  Encoding: put bit + index + attr + char; put-at-1999
+  is the only put+scroll so the index implies it, and
+  scroll/clear need no index (put=0, char 0/1 selects).
+
+Next candidates if SSRAM still binds: PS/2 raw/scanner
+port sharing (-4), UART TX FIFO 64→32 (-4), queue
+128→96/64 (-14/-28 at 28 bits).
+
+Repack5 measured **8841/8640 logic: 6737 LUT + 484 ALU +
+270 SSRAM** (RP0006). SSRAM was exactly at cap, not the
+expected 240: the +30 is mapper-chosen conversion of
+register+mux structures to SSRAM when room allows. It
+was already present at repack3 (206 = 176 named + 30),
+absent at repack4 (272 = named exactly; dropped when
+over cap), and back at repack5 (240 named + 30). The
+likely composition is the register file (24: CPU-top
+standalone measured 36 SSRAM with its 3 read ports
+including debug, so ~12/port, 2 ports in context) plus
+the bitmap palette (16×12, 2 read ports = 6). Either
+way it is the mapper trading LUT muxes for SSRAM at
+6 logic each, which helps the logic total; SSRAM will
+tend to refill towards the cap whenever named SSRAM
+shrinks, so logic, not SSRAM, is the binding number.
+
+Repack6 structural shave (24 Dec 2026), target ≤8000
+logic with margin, SSRAM ≤250 named+mystery:
+
+- Video queue 128→64 entries: -28 SSRAM (-168 logic).
+  Scroll is now a row-offset change (~85 clocks, was
+  ~5760 copying cells) and clear writes two cells per
+  clock over both framebuffer ports (~1000 clocks), so
+  queue pressure is the ~42 puts during a clear at CPU
+  putc rate; 64 absorbs that. Overflow still drops +
+  sticks OVERFLOW.
+- PS/2 FIFO one shared read port (RAW_REQ claims it
+  while KB_DATA is addressed, scanner pauses): -4 SSRAM.
+  UART TX FIFO stays 64: DOS does not poll TX, and
+  halving would halve the unpolled burst threshold
+  (64→32 chars) for only -24 logic.
+- MMU valid bit into the table entry (9→10 bits, same
+  SSRAM width group), tables banked 16×16 so the reset
+  clear walk zeroes all banks in 16 clocks; valid reads
+  0 during the walk and a 1-deep pending register
+  protects an in-walk entry write (at most one can land:
+  earliest valid write is LOADIMM+SUPERSWAP = 12 clocks
+  after reset release, writes ≥12 clocks apart). Removes
+  512 valid DFFs, two 256:1 muxes and their write decode.
+- HDMI audio packet build serialised over H=728..732
+  (one subpacket BCH circuit reused, was four parallel
+  plus header) and packet shift registers instead of
+  64:1 symbol muxes. Wire timing/contents unchanged.
+- Ranged arithmetic where unbounded `natural`/`integer`
+  built 32-bit circuits: SD retry/timeout counters, AY
+  mix/amp/envelope variables, video `mod_const`.
+- Text palette as a formula (nibble = bit,I,bit,I, brown
+  special case) instead of two 16×24 ROM ports; one
+  cursor /80 divider shared by `\n` and `\r`; GFX/KB
+  decode from page select + low nibble instead of nine
+  16-bit compares; ALU ADD/SUB share one adder.
+
+Named SSRAM is now MMU 96 + SD 64 + queue 28 + HDMI 8 +
+PS/2 4 + UART 8 = 208, +30 mystery = **~238 expected**
+(mapper refill could push it back towards 270 while
+converting more muxes; that trades against LUT).
+GHDL-synth + Yosys generic-cell count for the whole SoC
+(primitives on, PSRAM stubbed, RAMs as $mem) fell
+56,825 → 49,756 cells (-12.4%); applying that ratio to
+LUT+ALU (7221 → ~6330) plus 238×6 SSRAM gives
+**~7750 logic estimated, ±250. Measured repack6 Gowin
+synthesis: PASSED, 7518/8640 logic (5626 LUT + 416 ALU +
+246 SSRAM), BSRAM 26/26, SSRAM 246/270, registers 2192**
+(mapper refill +38 over 208 named). One new warning,
+EX4160 latch hdr_r[3] (dead 4th header byte), fixed by
+shrinking header_t to 3 bytes. Repack7 synthesis passed
+with that latch gone; PnR then stopped on ERROR PA2014
+(ELVDS_OBUF OB not connected to a top-level port — see the
+status summary at the top for the fix, awaiting PnR rerun).
+PSRAM IP (~1004 LUT) is still
+not in the trial total and will need its own headroom
+or further cuts.
 
 ## Bring-up checklist
 
 1. Gowin project as above; first build with PSRAM IP generated
    and declarations reconciled. Check synthesis warnings for
    inferred latches and unbound components, and that the RAMs
-   are explicit DPB (25 for the full design of 26
-   available, see block count above; video 9, main RAM 16) with
+   are explicit DPB (26 for the full design of 26
+   available, see block count above; video 10 incl. font,
+   main RAM 16) with
    no RAM-shaped DFF fallback. Confirm the boot image landed
    in main-RAM INIT_RAM (stub at word 0) -- a wrong INIT_RAM
    row order boots to garbage, not NO DOS.
 2. Pin report: every `.cst` pin assigned as intended; PSRAM
-   ports **not** assigned to GPIO; HDMI pairs P/N correct;
+   ports **not** assigned to GPIO; HDMI pairs P/N correct —
+   specifically `TMDS_CLK_N`=68, `TMDS_D_N`=70/72/74 assigned
+   (the repack7 PA2014 blocker: ELVDS_OBUF OB must reach
+   these top-level ports; if PA2014 recurs, the OB wiring or
+   the `.cst` regressed to P-only/pair syntax);
    button/LED bank voltage accepted.
 3. Timing report: 27 MHz system, 135 MHz serialiser FCLK,
    81/40.5 MHz PSRAM domains; gated CPU clock path analysed or
@@ -455,24 +668,30 @@ fit and 27/81/135 MHz timing, and BSRAM blocks gate first.
 
 ## What is NOT verified
 
-- **No Gowin P&R/timing, no board bring-up; explicit-DPB RAMs
-  not yet re-synthesised.** Trial synthesis proved inference
+- **Gowin PnR/bitstream done, timing failed, no board
+  bring-up.** Repack8 (24 Dec 2026, faster PnR 0/0/0):
+  synthesis passed (7518/8640 logic), PnR passed after the
+  TMDS constraint fix (P-side-only `LVCMOS33D`; CT1109/
+  CT1000 otherwise), logic 7600/8640, BSRAM 26/26,
+  `.fs` 3,558,476 bytes generated, not programmed.
+  Timing: CLK27 Fmax 10.185 MHz vs 27 MHz, 2694 setup-
+  violated endpoints, TNS -85928.766 ns, hold clean. Trial synthesis proved inference
   fails for the dual-read RAMs; the DPB wrapper (including
   INIT_RAM row order and function-built INIT_RAM generics) is
   written from UG285 and awaits its Gowin run. LUT and timing
   figures are estimates; pin I/O standards for the 1.8 V bank
   follow schematic net names, not a P&R report.
-- **BSRAM repacking**: 25 explicit DPB vs 26 blocks
-  (above), cell RAM overlaid on the framebuffer tail.
-  Whether queue/font/SD/MMU/register-file/FIFOs all stay
-  out of BSRAM, and LUT/FF/SSRAM totals, await the Gowin
-  re-run.
+- **BSRAM repacking**: 26 explicit DPB vs 26 blocks
+  (above), cell RAM overlaid on the framebuffer tail,
+  font ROM in the last block. Repack6 synthesis confirms
+  queue/SD/MMU/register-file/FIFOs stay out of BSRAM
+  (26/26) and logic 7518 ≤8000.
 - **DPB same-address read/write** is not guaranteed by UG285
   (simulation is read-old). Audited collisions: display
   scanout vs write (one cell/pixel glitch), CPU fetch vs store
   to the fetch address (collision data discarded, re-read
-  before latch), queue head/tail (eliminated by 512-deep
-  queue RAM). See `f00_dp_ram.vhd` header.
+  before latch), queue head/tail (pushes to a full queue drop,
+  so head/tail never collide on a pop). See `f00_dp_ram.vhd` header.
 - **rPLL/OSER10/ELVDS declarations** are from documentation,
   unreconciled with the installed IDE libraries; PLL divider
   encodings (FBDIV/ODIV) in particular must be checked or

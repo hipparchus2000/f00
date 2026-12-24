@@ -39,6 +39,7 @@ V="$OLDPWD"
     "$V/tang/f00_psram.vhd" \
     "$V/tang/f00_boot_image_pkg.vhd" \
     "$V/tang/f00_tang_top.vhd" "$V/tang/f00_tang_trial_top.vhd" \
+    "$V/tang/f00_fit_variants.vhd" \
     "$V/tang/f00_dp_ram_tb.vhd" \
     "$V/tang/f00_video_tb.vhd" "$V/tang/f00_bitmap_tb.vhd" "$V/tang/f00_ps2_tb.vhd" \
     "$V/tang/f00_ay8910_tb.vhd" "$V/tang/f00_hdmi_audio_tb.vhd" \

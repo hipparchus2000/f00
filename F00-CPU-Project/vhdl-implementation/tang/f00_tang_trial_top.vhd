@@ -7,6 +7,10 @@
 -- PSRAM RAM would eat 8 BSRAM blocks and the Gowin PSRAM IP
 -- is not generated yet, so neither belongs in a fit trial.
 -- NOT for programming a board as-is: no PSRAM window.
+-- TMDS P *and* N are top-level ports here exactly as in
+-- f00_tang_top (same names, so f00_tang.cst applies unchanged):
+-- the ELVDS_OBUF OB outputs must reach top-level ports or
+-- Gowin PnR fails ERROR PA2014 (repack7).
 library ieee;
 use ieee.std_logic_1164.all;
 
@@ -24,7 +28,9 @@ entity f00_tang_trial_top is
         PS2_CLK     : in  std_logic;
         PS2_DATA    : in  std_logic;
         TMDS_CLK_P  : out std_logic;
+        TMDS_CLK_N  : out std_logic;
         TMDS_D_P    : out std_logic_vector(2 downto 0);
+        TMDS_D_N    : out std_logic_vector(2 downto 0);
         LED_N       : out std_logic_vector(5 downto 0)
     );
 end entity f00_tang_trial_top;
@@ -50,7 +56,9 @@ begin
             PS2_CLK         => PS2_CLK,
             PS2_DATA        => PS2_DATA,
             TMDS_CLK_P      => TMDS_CLK_P,
+            TMDS_CLK_N      => TMDS_CLK_N,
             TMDS_D_P        => TMDS_D_P,
+            TMDS_D_N        => TMDS_D_N,
             LED_N           => LED_N,
             O_psram_ck      => open,
             O_psram_ck_n    => open,

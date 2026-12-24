@@ -68,6 +68,14 @@ entity f00_ps2_kbd is
         PS2_DATA     : in  std_logic;
         -- KB_DATA / KB_STATUS side
         RAW_DATA     : out std_logic_vector(7 downto 0);
+        -- RAW_DATA is only guaranteed while RAW_REQ='1'
+        -- (the FIFO has ONE read port, shared with the
+        -- translation scanner: two ports replicated the
+        -- SSRAM, 8 vs 4, logic fit 24 Dec 2026). Assert
+        -- RAW_REQ while the CPU addresses KB_DATA; the
+        -- scanner pauses meanwhile. Default '0' keeps
+        -- ASCII-only instantiations working.
+        RAW_REQ      : in  std_logic := '0';
         RAW_POP      : in  std_logic;  -- pulse: pop head scancode
         READY        : out std_logic;  -- FIFO non-empty
         OVERFLOW     : out std_logic;  -- sticky until CLEAR
@@ -194,7 +202,13 @@ architecture rtl of f00_ps2_kbd is
     -- FIFO
     type fifo_t is array (0 to FIFO_DEPTH - 1)
         of std_logic_vector(7 downto 0);
+    attribute syn_ramstyle : string;
     signal fifo : fifo_t := (others => (others => '0'));
+    -- distributed RAM, never BSRAM (26/26 committed: main
+    -- RAM 16 + framebuffer 9 + font 1; standalone synthesis
+    -- put this FIFO in a BSRAM block, 24 Dec 2026)
+    attribute syn_ramstyle of fifo : signal is
+        "distributed_ram";
     signal head, tail : unsigned(AW - 1 downto 0) := (others => '0');
     signal count_r : natural range 0 to FIFO_DEPTH := 0;
     signal overflow_r : std_logic := '0';
@@ -214,6 +228,9 @@ architecture rtl of f00_ps2_kbd is
     signal w_pending : std_logic_vector(1 downto 0) := "00";
     -- scanner result state, committed on ASCII_POP
     signal r_shift_l, r_shift_r, r_caps : std_logic := '0';
+    -- shared FIFO read port (RAW_DATA + scanner)
+    signal fifo_rd_addr : unsigned(AW - 1 downto 0);
+    signal fifo_rd_data : std_logic_vector(7 downto 0);
     signal r_pending : std_logic_vector(1 downto 0) := "00";
 begin
     -- synthesis translate_off
@@ -222,7 +239,11 @@ begin
         severity failure;
     -- synthesis translate_on
 
-    RAW_DATA <= fifo(to_integer(head)) when count_r > 0 else x"00";
+    fifo_rd_addr <= head + to_unsigned(scan_idx, AW)
+                    when scan_active = '1' and RAW_REQ = '0'
+                    else head;
+    fifo_rd_data <= fifo(to_integer(fifo_rd_addr));
+    RAW_DATA <= fifo_rd_data when count_r > 0 else x"00";
     READY <= '1' when count_r > 0 else '0';
     OVERFLOW <= overflow_r;
     COUNT <= std_logic_vector(to_unsigned(count_r, 8));
@@ -365,8 +386,8 @@ begin
             -- resets scan_active/scan_done, restarting it against
             -- the new queue contents next cycle.
             ------------------------------------------------------
-            if CLEAR = '0' and not push and not pop_raw and
-               not pop_ascii then
+            if CLEAR = '0' and RAW_REQ = '0' and not push and
+               not pop_raw and not pop_ascii then
                 if scan_active = '0' and scan_done = '0' and
                    count_r > 0 then
                     scan_active <= '1';
@@ -388,8 +409,7 @@ begin
                         r_caps <= w_caps;
                         r_pending <= w_pending;
                     else
-                        code := fifo(to_integer(
-                            head + to_unsigned(scan_idx, AW)));
+                        code := fifo_rd_data;
                         scan_idx <= scan_idx + 1;
                         if w_pending = "00" and
                            (code = x"E0" or code = x"F0") then

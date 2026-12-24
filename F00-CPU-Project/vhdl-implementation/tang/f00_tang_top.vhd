@@ -261,7 +261,10 @@ architecture rtl of f00_tang_soc is
     constant FIFO_DEPTH : natural := 64;
     type fifo_t is array (0 to FIFO_DEPTH - 1)
         of std_logic_vector(7 downto 0);
+    attribute syn_ramstyle : string;
     signal fifo_mem : fifo_t := (others => (others => '0'));
+    attribute syn_ramstyle of fifo_mem : signal is
+        "distributed_ram";  -- never BSRAM: 26/26 committed
     signal fifo_head, fifo_tail : natural range 0 to FIFO_DEPTH - 1 := 0;
     signal fifo_count : natural range 0 to FIFO_DEPTH := 0;
     signal fifo_overflow : std_logic := '0';
@@ -293,6 +296,7 @@ architecture rtl of f00_tang_soc is
         std_logic_vector(15 downto 0);
     signal gfx_frame_rdata : std_logic_vector(15 downto 0);
     signal kb_raw_pop, kb_ascii_pop, kb_clear : std_logic;
+    signal kb_raw_req : std_logic;
 
     -- AY sound
     signal ay_sel, ay_we : std_logic;
@@ -403,15 +407,27 @@ begin
     -- and the GFX_DATA read pulse (LOAD3: data is sampled by
     -- the CPU at the end of that cycle, then the address
     -- auto-increments, exactly as KB_DATA pop works)
-    gfx_ctrl_we     <= dmem_we when dmem_addr = x"7FD0" else '0';
-    gfx_addr_we     <= dmem_we when dmem_addr = x"7FD1" else '0';
-    gfx_data_we     <= dmem_we when dmem_addr = x"7FD2" else '0';
-    gfx_data_re     <= load_done when dmem_addr = x"7FD2" else '0';
-    gfx_pal_idx_we  <= dmem_we when dmem_addr = x"7FD3" else '0';
-    gfx_pal_data_we <= dmem_we when dmem_addr = x"7FD4" else '0';
-    gfx_scroll_x_we <= dmem_we when dmem_addr = x"7FD5" else '0';
-    gfx_scroll_y_we <= dmem_we when dmem_addr = x"7FD6" else '0';
-    gfx_frame_we    <= dmem_we when dmem_addr = x"7FD7" else '0';
+    -- decoded from gfx_sel + low nibble, not nine full
+    -- 16-bit compares (logic fit, 24 Dec 2026); identical
+    -- pulses, gfx_sel is exactly 0x7FDx
+    gfx_ctrl_we     <= dmem_we and gfx_sel
+                       when dmem_addr(3 downto 0) = x"0" else '0';
+    gfx_addr_we     <= dmem_we and gfx_sel
+                       when dmem_addr(3 downto 0) = x"1" else '0';
+    gfx_data_we     <= dmem_we and gfx_sel
+                       when dmem_addr(3 downto 0) = x"2" else '0';
+    gfx_data_re     <= load_done and gfx_sel
+                       when dmem_addr(3 downto 0) = x"2" else '0';
+    gfx_pal_idx_we  <= dmem_we and gfx_sel
+                       when dmem_addr(3 downto 0) = x"3" else '0';
+    gfx_pal_data_we <= dmem_we and gfx_sel
+                       when dmem_addr(3 downto 0) = x"4" else '0';
+    gfx_scroll_x_we <= dmem_we and gfx_sel
+                       when dmem_addr(3 downto 0) = x"5" else '0';
+    gfx_scroll_y_we <= dmem_we and gfx_sel
+                       when dmem_addr(3 downto 0) = x"6" else '0';
+    gfx_frame_we    <= dmem_we and gfx_sel
+                       when dmem_addr(3 downto 0) = x"7" else '0';
 
     -- bitmap register read mux
     process(dmem_addr, gfx_ctrl_rdata, gfx_addr_rdata,
@@ -466,9 +482,13 @@ begin
     vid_cursor_we <= mmio_we when mmio_reg = "1010" else '0';
     vid_ctrl_we   <= mmio_we when mmio_reg = "1011" else '0';
     vid_attr_we   <= mmio_we when mmio_reg = "1110" else '0';
-    kb_raw_pop    <= load_done when dmem_addr = x"7FFC" else '0';
-    kb_ascii_pop  <= load_done when dmem_addr = x"7FF9" else '0';
+    kb_raw_pop    <= load_done and mmio_sel
+                     when mmio_reg = "1100" else '0';
+    kb_ascii_pop  <= load_done and mmio_sel
+                     when mmio_reg = "1001" else '0';
     kb_clear      <= mmio_we when mmio_reg = "1100" else '0';
+    -- KB_DATA addressed: claim the shared FIFO read port
+    kb_raw_req    <= mmio_sel when mmio_reg = "1100" else '0';
 
     ----------------------------------------------------------------
     gen_video : if VIDEO_ENABLE generate
@@ -567,6 +587,7 @@ begin
             CLK => CLK, RESET_N => RESET_N,
             PS2_CLK => PS2_CLK, PS2_DATA => PS2_DATA,
             RAW_DATA => kb_raw,
+            RAW_REQ => kb_raw_req,
             RAW_POP => kb_raw_pop,
             READY => kb_ready, OVERFLOW => kb_overflow,
             COUNT => kb_count,
@@ -797,6 +818,7 @@ begin
         -- CLKOUTD3_FT_DIR generic (EX4677).
         component rPLL is
             generic (
+                FCLKIN        : string  := "27";
                 DEVICE        : string  := "GW1NR-9C";
                 FBDIV_SEL     : integer := 0;
                 IDIV_SEL      : integer := 0;
@@ -902,9 +924,15 @@ end architecture rtl;
 
 ----------------------------------------------------------------------
 -- TMDS serialiser + differential output wrapper.
--- Only the P pins are top-level ports; the ELVDS_OBUF OB outputs
--- are the implicit N pins of each pair (constrained as pairs in
--- the .cst file).
+-- BOTH sides of each pair are top-level ports: every ELVDS_OBUF
+-- O drives a TMDS_*_P port and its OB drives the matching
+-- TMDS_*_N port directly. This is required, not cosmetic: with
+-- OB tied to internal signals and only the P side exposed
+-- (pair syntax in the .cst), Gowin place-and-route failed at
+-- repack7 with ERROR PA2014 "Pin(OB) of
+-- gen_gowin.buf_clk/buf_b/buf_g/buf_r (ELVDS_OBUF) does not
+-- connect to port". Each P and N port is constrained to its
+-- own pin in the .cst file.
 ----------------------------------------------------------------------
 library IEEE;
 use IEEE.std_logic_1164.all;
@@ -920,7 +948,9 @@ entity f00_tmds_out is
         TMDS_G  : in  std_logic_vector(9 downto 0);
         TMDS_B  : in  std_logic_vector(9 downto 0);
         TMDS_CLK_P : out std_logic;
-        TMDS_D_P   : out std_logic_vector(2 downto 0)
+        TMDS_CLK_N : out std_logic;
+        TMDS_D_P   : out std_logic_vector(2 downto 0);
+        TMDS_D_N   : out std_logic_vector(2 downto 0)
     );
 end entity f00_tmds_out;
 
@@ -951,7 +981,6 @@ begin
             );
         end component;
         signal ser_clk, ser_b, ser_g, ser_r : std_logic;
-        signal n_clk, n_b, n_g, n_r : std_logic;
     begin
         ser0 : OSER10
             port map (Q => ser_clk,
@@ -994,14 +1023,20 @@ begin
                       D8 => TMDS_R(8), D9 => TMDS_R(9),
                       PCLK => CLK_PIX, FCLK => CLK_5X,
                       RESET => not RESET_N);
+        -- OB must land on a top-level port (PA2014, see header):
+        -- no intermediate signals on either side of the pair.
         buf_clk : ELVDS_OBUF
-            port map (I => ser_clk, O => TMDS_CLK_P, OB => n_clk);
+            port map (I => ser_clk, O => TMDS_CLK_P,
+                      OB => TMDS_CLK_N);
         buf_b : ELVDS_OBUF
-            port map (I => ser_b, O => TMDS_D_P(0), OB => n_b);
+            port map (I => ser_b, O => TMDS_D_P(0),
+                      OB => TMDS_D_N(0));
         buf_g : ELVDS_OBUF
-            port map (I => ser_g, O => TMDS_D_P(1), OB => n_g);
+            port map (I => ser_g, O => TMDS_D_P(1),
+                      OB => TMDS_D_N(1));
         buf_r : ELVDS_OBUF
-            port map (I => ser_r, O => TMDS_D_P(2), OB => n_r);
+            port map (I => ser_r, O => TMDS_D_P(2),
+                      OB => TMDS_D_N(2));
     end generate;
 
     gen_sim : if not USE_GOWIN_OSER generate
@@ -1015,9 +1050,13 @@ begin
         signal bit_cnt : natural range 0 to 9 := 0;
     begin
         TMDS_CLK_P <= shift_clk(0);
+        TMDS_CLK_N <= not shift_clk(0);
         TMDS_D_P(0) <= shift_b(0);
+        TMDS_D_N(0) <= not shift_b(0);
         TMDS_D_P(1) <= shift_g(0);
+        TMDS_D_N(1) <= not shift_g(0);
         TMDS_D_P(2) <= shift_r(0);
+        TMDS_D_N(2) <= not shift_r(0);
         process(CLK_5X, RESET_N)
         begin
             if RESET_N = '0' then
@@ -1072,9 +1111,13 @@ entity f00_tang_top is
         SD_MISO     : in  std_logic;  -- pin 39
         PS2_CLK     : in  std_logic;  -- pin 25, GPIO header
         PS2_DATA    : in  std_logic;  -- pin 26, GPIO header
-        TMDS_CLK_P  : out std_logic;  -- pin 69 (68 = N)
+        TMDS_CLK_P  : out std_logic;  -- pin 69
+        TMDS_CLK_N  : out std_logic;  -- pin 68
         TMDS_D_P    : out std_logic_vector(2 downto 0);
-        -- pins 71/73/75 (70/72/74 = N): blue/green/red
+        -- pins 71/73/75: blue/green/red P
+        TMDS_D_N    : out std_logic_vector(2 downto 0);
+        -- pins 70/72/74: blue/green/red N (ELVDS_OBUF OB;
+        -- must be top-level ports or PnR fails PA2014)
         LED_N       : out std_logic_vector(5 downto 0);
         -- pins 10,11,13,14,15,16, active low
         -- in-package PSRAM (no pin constraints)
@@ -1181,7 +1224,9 @@ begin
                   TMDS_R => tmds_r, TMDS_G => tmds_g,
                   TMDS_B => tmds_b,
                   TMDS_CLK_P => TMDS_CLK_P,
-                  TMDS_D_P => TMDS_D_P);
+                  TMDS_CLK_N => TMDS_CLK_N,
+                  TMDS_D_P => TMDS_D_P,
+                  TMDS_D_N => TMDS_D_N);
 
     LED_N <= not led;  -- board LEDs are active low
 end architecture rtl;

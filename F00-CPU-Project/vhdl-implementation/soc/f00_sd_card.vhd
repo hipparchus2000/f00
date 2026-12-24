@@ -131,8 +131,11 @@ architecture rtl of f00_sd_card is
     signal extra_idx   : natural range 0 to 4 := 0;
 
     signal init_cnt    : natural range 0 to 15 := 0;
-    signal retry_cnt   : natural := 0;
-    signal timeout_cnt : natural := 0;
+    -- ranged, not plain natural: an unbounded natural is a
+    -- 32-bit counter/comparator in synthesis (logic fit,
+    -- 24 Dec 2026); these bounds are the actual maxima
+    signal retry_cnt   : natural range 0 to ACMD41_RETRIES := 0;
+    signal timeout_cnt : natural range 0 to DATA_TIMEOUT := 0;
     signal byte_idx    : natural range 0 to 512 := 0;
     signal crc_cnt     : natural range 0 to 2 := 0;
 

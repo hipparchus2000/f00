@@ -57,8 +57,8 @@ architecture sim of f00_tang_tb is
     -- board top DUT
     signal b_clk : std_logic := '0';
     signal b_uart_txd : std_logic;
-    signal b_tmds_clk_p : std_logic;
-    signal b_tmds_d_p : std_logic_vector(2 downto 0);
+    signal b_tmds_clk_p, b_tmds_clk_n : std_logic;
+    signal b_tmds_d_p, b_tmds_d_n : std_logic_vector(2 downto 0);
     signal b_led_n : std_logic_vector(5 downto 0);
     signal b_psram_ck, b_psram_ck_n, b_psram_cs_n,
            b_psram_reset_n : std_logic_vector(1 downto 0);
@@ -131,7 +131,9 @@ begin
                   SD_CS_N => open, SD_MISO => '1',
                   PS2_CLK => '1', PS2_DATA => '1',
                   TMDS_CLK_P => b_tmds_clk_p,
+                  TMDS_CLK_N => b_tmds_clk_n,
                   TMDS_D_P => b_tmds_d_p,
+                  TMDS_D_N => b_tmds_d_n,
                   LED_N => b_led_n,
                   O_psram_ck => b_psram_ck,
                   O_psram_ck_n => b_psram_ck_n,
@@ -358,6 +360,15 @@ begin
         check(tmds_clk_edges > 100,
               "TMDS clock toggling, edges=" &
               integer'image(tmds_clk_edges));
+        -- Differential N ports (ELVDS_OBUF OB in the Gowin
+        -- branch, inverted serialiser output in sim) must be
+        -- the exact complement of P. Regression for the
+        -- repack7 PnR PA2014 fix: OB wired to top-level
+        -- TMDS_*_N ports, not internal signals.
+        check(b_tmds_clk_n = not b_tmds_clk_p,
+              "TMDS clock N not complement of P");
+        check(b_tmds_d_n = not b_tmds_d_p,
+              "TMDS data N not complement of P");
         check(b_led_n /= "111111" or true, "leds driven");
 
         tick(2);

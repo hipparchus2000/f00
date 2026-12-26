@@ -32,7 +32,12 @@ unified BSRAM, SD storage, UART, HDMI text video, PS/2 keyboard,
 PSRAM window, pin constraints — is in `vhdl-implementation/tang/`.
 Contract and honest limits: `documentation/DOS.md`. Instruction
 test suite in `tests/instruction/`; memory map in
-`documentation/MEMORY-MAP.md`.
+`documentation/MEMORY-MAP.md`. A preemptive RTOS subset with
+FreeRTOS-style semantics (tasks, tick, queues, semaphores,
+mutexes with priority inheritance) is in `freertos-subset/` —
+explicitly *not* FreeRTOS, since there is no F00 C compiler to
+build the real kernel; assessment and simulator evidence in
+`freertos-subset/README.md`.
 
 ## 📁 Project Structure
 

@@ -3,7 +3,7 @@
 # F00 CPU Project
 
 A complete development environment and implementation for the F00 16-bit embedded CPU, originally designed by Jeff Davies in 1999.
-[try IDE](https://raw.githack.com/hipparchus2000/f00/master/F00-CPU-Project/web-ide/f00-web-ide.html)
+[try IDE](https://hipparchus2000.github.io/play/?app=f00:F00-CPU-Project/web-ide/f00-web-ide.html)
 
 **Try it in your browser:** [F00 DOS on F64](https://hipparchus2000.github.io/f00-dos/) — F00 DOS and all 32 of its programs, ported to F64, running on the F64 emulator in WebAssembly. Boot to `A>` in tens of milliseconds; type `DIR`, `RUN DIRECT`, `RUN SNAKE`.
 
